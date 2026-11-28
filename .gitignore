@@ -17,7 +17,6 @@ Thumbs.db
 
 k8s/secrets.yaml
 
-data
 data/users.json
 data/meetings.json
 
@@ -26,3 +25,10 @@ data/meetings.json
 **/.env.development
 **/.env.test
 **/.env.*.local
+
+/data/users.json
+/data/meetings.json
+/data/*.bak
+/data/*.backup
+/data/*.tmp
+/data/profile-pictures/

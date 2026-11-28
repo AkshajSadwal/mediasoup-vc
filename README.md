@@ -184,7 +184,7 @@ A few repository-specific items need attention before a container deployment:
 
 - The backend deployment expects a `mediasoup-backend:latest` image, but the repository currently has no `backend/Dockerfile`.
 - The frontend Dockerfile copies `/app/public`; the repository currently has no `frontend/public/` directory. Add the directory or adjust the Dockerfile if the build fails at that step.
-- `k8s/backend-deployment.yaml` currently contains a LAN IP in `MEDIASOUP_ANNOUNCED_IP`. Replace it with the VM's public/reachable address, and update the frontend/backend public origin variables from localhost before production.
+- `k8s/backend-deployment.yaml` uses a placeholder for `MEDIASOUP_ANNOUNCED_IP`; set it to an address reachable by meeting clients before deployment. Update the frontend/backend public origin variables from localhost before production.
 - The manifests use local image pull policies and a NodePort intended for a local cluster workflow; they need adapting for the target VM and image registry.
 
 **Small-VM note:** Do not deploy a Kubernetes control plane on a 1 GB VM. For the Oracle `VM.Standard.E2.1.Micro` shape, use a lightweight single-machine deployment (for example, systemd or carefully limited Docker Compose). MediaSoup's CPU and network requirements also limit the number of simultaneous participants this VM can support.
