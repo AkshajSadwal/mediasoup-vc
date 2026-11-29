@@ -9,7 +9,7 @@ function createGraph(ImageSegmenter, vision, options) {
   // The pinned MediaPipe loader reads Module.printErr when creating its WASM instance.
   const creation = graphInitialization.then(async () => {
     const previous = globalThis.Module;
-    const module = {
+    const wasmOptions = {
       ...previous,
       printErr: (...args) => {
         if (args.length === 1 && typeof args[0] === "string" &&
@@ -20,11 +20,11 @@ function createGraph(ImageSegmenter, vision, options) {
         }
       },
     };
-    globalThis.Module = module;
+    globalThis.Module = wasmOptions;
     try {
       return await ImageSegmenter.createFromOptions(vision, options);
     } finally {
-      if (globalThis.Module === module || globalThis.Module === undefined) {
+      if (globalThis.Module === wasmOptions || globalThis.Module === undefined) {
         if (previous === undefined) delete globalThis.Module;
         else globalThis.Module = previous;
       }

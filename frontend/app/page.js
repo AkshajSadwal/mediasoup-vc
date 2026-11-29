@@ -10,6 +10,8 @@ import LandingHeader from "@/components/home/landing/LandingHeader";
 import HeroCopy from "@/components/home/landing/HeroCopy";
 import MeetingHeroVisual from "@/components/home/landing/MeetingHeroVisual";
 import FeatureStrip from "@/components/home/landing/FeatureStrip";
+import { Fu } from "@/components/home/landing/mascot/robot";
+import "@/components/home/landing/mascot/mascot.css";
 
 const BACKEND_URL = "";
 
@@ -121,7 +123,14 @@ export default function Home() {
       <LandingHeader session={session} onMeetingAction={meetingAction} />
       <div className="relative mx-auto max-w-[1440px] px-5 pb-12 pt-5 sm:px-8 lg:px-12">
         <section className="grid items-center gap-5 lg:min-h-[600px] lg:grid-cols-[1.02fr_0.98fr] lg:gap-9">
-          <HeroCopy onCreate={() => setModal("create")} onJoin={() => setModal("join")} />
+          <HeroCopy onCreate={() => setModal("create")} onJoin={() => setModal("join")}>
+            <div className="home-mascot mt-3">
+              <Fu className="home-robot" />
+              <div className="text-sm font-semibold text-[#303e69]">
+                Fu <span className="block text-xs font-normal text-[#68758f]">Tap to pet</span>
+              </div>
+            </div>
+          </HeroCopy>
           <MeetingHeroVisual onAddMeeting={() => { if (ensureAuth("/")) setModal("add"); }} />
         </section>
         <div className="relative mt-12 sm:mt-8 lg:mt-4">
