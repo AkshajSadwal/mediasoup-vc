@@ -10,6 +10,25 @@ export const MAX_PARTICIPANTS = 10;
 const meetings = new Map();
 export const findLiveMeeting = (id) => meetings.get(id);
 
+export function forgetLiveAccount(id) {
+  const affected = [];
+  for (const meeting of meetings.values()) {
+    let changed = meeting.members.delete(id);
+    changed = meeting.assignments.delete(id) || changed;
+    changed = meeting.overrides.delete(id) || changed;
+    changed = meeting.speakers.delete(id) || changed;
+    changed = meeting.help.delete(id) || changed;
+    for (const [key, request] of meeting.requests) {
+      if (request.userId === id) changed = meeting.requests.delete(key) || changed;
+    }
+    for (const room of meeting.rooms.values()) {
+      for (const message of room.chat || []) if (message.userId === id) message.name = "Deleted account";
+    }
+    if (changed) affected.push(meeting);
+  }
+  return affected;
+}
+
 export function getLiveMeeting(id, hostId, saved) {
   if (!meetings.has(id)) {
     meetings.set(id, {

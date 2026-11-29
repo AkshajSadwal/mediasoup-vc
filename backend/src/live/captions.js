@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { getRoom } from "../mediasoup/rooms/roomManager.js";
 import { getProducersByPeer } from "../mediasoup/producers/producerManager.js";
 import { audioAllowed, rate } from "./state.js";
+import { publish } from "./controller.js";
 import { VoskAdapter, opusPayload } from "../captions/voskAdapter.js";
 
 let adapter = new VoskAdapter();
@@ -17,7 +18,25 @@ export function setCaptionAdapter(replacement) {
 }
 
 const validViewer = (entry, state) => entry.peer.ready && entry.peer.roomName === state.key && entry.token === entry.peer.roomToken;
-const eligible = (peer, state) => peer?.ready && peer.roomName === state.key && audioAllowed(peer, "microphone");
+const eligible = (peer, state) => peer?.ready && peer.roomName === state.key &&
+  peer.serverCaptionConsent === peer.roomToken && audioAllowed(peer, "microphone");
+
+export function captionProcessing(peer) {
+  return [...(rooms.get(peer.roomName)?.speakers.values() || [])].some((speaker) => speaker.processing);
+}
+
+export function setCaptionConsent(peer, { mode, enabled }) {
+  rate(peer, "caption-consent", 12);
+  if (!["server", "browser"].includes(mode) || typeof enabled !== "boolean") throw new Error("Invalid caption consent.");
+  if (mode === "server") {
+    peer.serverCaptionConsent = enabled ? peer.roomToken : null;
+    reconcileCaptions(peer.meeting, peer.roomName);
+  } else {
+    const viewer = browserViewers.get(peer.roomName)?.get(peer.socket.id);
+    if (enabled && viewer?.token !== peer.roomToken) throw new Error("Turn on browser captions first.");
+    peer.browserCaptionConsent = enabled ? peer.roomToken : null;
+  }
+}
 
 function stopSource(state, speakerId) {
   const entry = state.speakers.get(speakerId);
@@ -26,6 +45,7 @@ function stopSource(state, speakerId) {
   entry.recognition?.close();
   entry.consumer?.close();
   entry.transport?.close();
+  if (entry.processing) publish(entry.peer.meeting);
   send(state, entry.peer, { type: "clear", streamId: entry.id, sequence: ++entry.sequence });
 }
 
@@ -102,6 +122,10 @@ async function startSource(state, peer, producer) {
       if (state.speakers.get(peer.userId) === entry) stopSource(state, peer.userId);
     });
     await consumer.resume();
+    if (current()) {
+      entry.processing = true;
+      publish(peer.meeting);
+    }
   } catch {
     if (current()) failRoom(state);
   }
@@ -133,15 +157,17 @@ export async function subscribeCaptions(peer, data) {
   rate(peer, "caption-subscribe", 8);
   if (typeof data.enabled !== "boolean" || typeof data.subscription !== "string" || !/^[a-f0-9-]{36}$/.test(data.subscription)) throw new Error("Invalid caption subscription.");
   const { roomName: key, roomToken: token } = peer;
-  peer.captionRequest = data.subscription;
   let state = rooms.get(key);
   if (!data.enabled) {
-    state?.viewers.delete(peer.socket.id);
+    if (peer.captionRequest?.subscription === data.subscription) peer.captionRequest = null;
+    if (state?.viewers.get(peer.socket.id)?.subscription === data.subscription) state.viewers.delete(peer.socket.id);
     reconcileCaptions(peer.meeting, key);
     return;
   }
+  const request = { subscription: data.subscription };
+  peer.captionRequest = request;
   await adapter.ready();
-  if (!peer.ready || peer.roomToken !== token || peer.captionRequest !== data.subscription) {
+  if (!peer.ready || peer.roomToken !== token || peer.captionRequest !== request) {
     if (!rooms.size) {
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => { if (!rooms.size) adapter.idle(); }, 15_000);
@@ -167,7 +193,9 @@ export function subscribeBrowserCaptions(peer, data) {
       !/^[a-f0-9-]{36}$/.test(data.subscription)) throw new Error("Invalid caption subscription.");
   let viewers = browserViewers.get(peer.roomName);
   if (!data.enabled) {
-    viewers?.delete(peer.socket.id);
+    if (viewers?.get(peer.socket.id)?.subscription !== data.subscription) return;
+    peer.browserCaptionConsent = null;
+    viewers.delete(peer.socket.id);
     if (viewers && !viewers.size) browserViewers.delete(peer.roomName);
     return;
   }
@@ -180,6 +208,10 @@ export function subscribeBrowserCaptions(peer, data) {
 
 export function publishBrowserCaption(peer, data) {
   rate(peer, "browser-caption-publish", 60);
+  if (peer.browserCaptionConsent !== peer.roomToken ||
+      browserViewers.get(peer.roomName)?.get(peer.socket.id)?.token !== peer.roomToken) {
+    throw new Error("Browser caption consent is required.");
+  }
   if (!audioAllowed(peer, "microphone") || !getProducersByPeer(peer.socket.id, "audio")
     .some(({ source, producer }) => source === "microphone" && !producer.closed && !producer.paused)) {
     throw new Error("An active microphone is required to share captions.");

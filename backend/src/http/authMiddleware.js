@@ -1,4 +1,4 @@
-import { verifyAuthToken } from "../auth/authStore.js";
+import { verifyAuthClaims } from "../auth/authStore.js";
 
 export const readBearerToken = (req) => {
   const value = req.headers.authorization || "";
@@ -7,8 +7,9 @@ export const readBearerToken = (req) => {
 };
 
 export const requireAuth = (req, res, next) => {
-  const user = verifyAuthToken(readBearerToken(req));
-  if (!user) return res.status(401).json({ error: "Authentication required." });
-  req.user = user;
+  const claims = verifyAuthClaims(readBearerToken(req));
+  if (!claims) return res.status(401).json({ error: "Authentication required." });
+  req.user = claims.user;
+  req.auth = claims;
   next();
 };

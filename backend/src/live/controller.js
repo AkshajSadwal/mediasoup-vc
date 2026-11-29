@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { duration } from "../meetings/configuration.js";
 import { saveLivePolicy } from "../meetings/meetingStore.js";
-import { reconcileCaptions } from "./captions.js";
+import { captionProcessing, reconcileCaptions } from "./captions.js";
 import { getProducersByPeer, removeProducer } from "../mediasoup/producers/producerManager.js";
 import { FEATURES, REACTIONS, allowed, audioAllowed, liveRoom, rate, role, roomMembers, setMute, speakingRestricted, videoAllowed } from "./state.js";
 import { boardAction, castBallot, cleanText, createPoll, publicPoll, requireCondition } from "./collaboration.js";
@@ -65,6 +65,7 @@ export function snapshot(peer, includeBoard = true) {
     requested: FEATURES.filter((feature) => meeting.requests.has(JSON.stringify([peer.userId, feature]))),
     locked: meeting.locked, muted: speakingRestricted(peer), presenter: room.presenter?.userId || null,
     spotlight: room.spotlight, boardPresented: room.boardPresented,
+    captionProcessing: captionProcessing(peer),
     polls: [...room.polls.values()].map((poll) => publicPoll(poll, peer)),
     boardRevision: room.boardRevision,
   };

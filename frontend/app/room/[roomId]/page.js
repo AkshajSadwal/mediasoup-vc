@@ -162,6 +162,7 @@ export default function MeetingPage() {
     {end && <Countdown key={end} until={end} offset={live.clockOffset} breakout={live.roomId !== "main"} />}
     {live?.notice && <p className="meeting-banner" role="status">Host notice · {live.notice.text}</p>}
     {live?.muted && <p className="meeting-banner">Speaking is restricted by the host or a moderator.</p>}
+    {live?.captionProcessing && <p className="meeting-banner" role="status">Server captions active in this room</p>}
     {captions.status?.startsWith("Captions unavailable") && panel !== "captions" && <p className="meeting-banner"><button onClick={() => openPanel("captions")}>{captions.status}</button></p>}
     {recorder.output && panel !== "recording" && <p className="meeting-banner"><button onClick={() => openPanel("recording")}>Recording ready to save</button></p>}
     <div className="meeting-body" ref={body}>
@@ -182,7 +183,7 @@ export default function MeetingPage() {
             key={(admission.configuration?.teams || []).map(({ id }) => id).join(",")}
             initial={{ ...(admission.configuration || emptyConfiguration()), defaults: live.defaults, overrides: live.overrides }}
             participants={live.members} onSave={admission.saveConfiguration} />}
-          teamLinks={isHost && <TeamLinks roomId={meetingId} configuration={admission.configuration} issueTeam={admission.issueTeam} />}
+          teamLinks={isHost && <TeamLinks key={meetingId} roomId={meetingId} configuration={admission.configuration} issueTeam={admission.issueTeam} />}
           settingsError={admission.loadError} onRetrySettings={() => admission.refreshMeeting().catch((error) => notify(error.message))}
           pollCards={live?.polls.length > 0 && <Polls live={live} action={action} />}
           visibility={admission.meetingVisibility} onVisibilityChange={admission.changeVisibility}
@@ -201,9 +202,20 @@ export default function MeetingPage() {
               {panel === "recording" && <Recording recorder={recorder} live={live} action={action} />}
               {panel === "backgrounds" && <Backgrounds effects={background} userId={userId} />}
               {panel === "captions" && <section className="meeting-tool">
-                <p>Turn on captions to transcribe speech in this room. If the server's optional Vosk model is not installed, supported browsers can transcribe your microphone when unmuted and share the text with others who enable captions. Browser recognition may use your browser provider's online speech service.</p>
+                <p>English server captions use Rauma’s server to transcribe speakers who individually allow it. Only caption viewers in this room receive the text.</p>
+                <label className="meeting-inline"><input type="checkbox" checked={captions.serverConsent} disabled={captions.consentBusy}
+                  onChange={(event) => captions.setSpeakerConsent("server", event.target.checked)} /> Allow server transcription of my microphone in this room</label>
                 {captions.status && <p role="status">{captions.status}</p>}
-                <button onClick={captions.toggle}>{captions.enabled ? "Turn captions off" : "Turn captions on"}</button>
+                {captions.consentError && <p role="alert">{captions.consentError}</p>}
+                {captions.mode ? <button onClick={() => captions.toggle(captions.mode)}>Turn captions off</button> : <>
+                  <button onClick={() => captions.toggle("server")}>Turn on server captions</button>
+                  <p>Optional browser captions receive text from speakers using browser recognition. If you also share your microphone for browser captions, your browser may send its audio to an online speech provider.</p>
+                  <button onClick={() => captions.toggle("browser")}>Turn on browser captions</button>
+                </>}
+                {captions.mode === "browser" && captions.ready && <label className="meeting-inline">
+                  <input type="checkbox" checked={captions.browserConsent} disabled={captions.consentBusy}
+                    onChange={(event) => captions.setSpeakerConsent("browser", event.target.checked)} /> Allow browser speech recognition to share captions from my microphone
+                </label>}
               </section>}
               {panel === "sharing" && <section className="meeting-tool">
                 <p>Your browser opens its tab, window, or screen picker. Available sources and audio depend on your browser and operating system.</p>

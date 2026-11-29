@@ -5,7 +5,7 @@
 - Foundation — authenticated meeting membership, account-scoped permissions, room-scoped media and signaling, revisioned snapshots, acknowledged mutations, and reconnect cleanup.
 - Room experience — responsive grid and stage, native screen picker, isolated audio playback, hands, reactions, local pins, and room spotlight.
 - Collaboration — shared board, durable-in-session ballot cards, and accepted SCTP file offers.
-- Local processing — canvas and audio recording, outgoing camera segmentation, and individually subscribed English captions with an opt-in browser fallback.
+- Local processing — canvas and audio recording, outgoing camera segmentation, and individually subscribed English captions with a separately selected browser option.
 - Breakouts — host assignments, separate routers, notice and help controls, countdown, and return to main.
 - Integration — see the evidence and open checks below.
 
@@ -83,13 +83,31 @@ No browser performance benchmark or cross-browser compatibility guarantee is ass
 2. Extract the [English small Vosk model](https://alphacephei.com/vosk/models) `vosk-model-small-en-us-0.15` to a server directory. Set `CAPTIONS_MODEL_PATH` to the extracted model directory and `CAPTIONS_PYTHON` to the virtual environment's Python executable, then start the existing backend. A container running the backend also needs that Python environment and access to the model. A separate HTTP endpoint or FFmpeg executable is unnecessary because PyAV provides the Opus decoder.
 3. The small model is approximately 40 MB compressed and Vosk estimates around 300 MB of runtime memory for small models. Reserve additional headroom for ten recognizers, PyAV, and the SFU. Benchmark against the expected overlap of speakers before sizing production. The default is ten simultaneous speaker recognizers per backend process across all meetings. `CAPTIONS_MAX_SPEAKERS` can raise that limit to 30. ASR has its own subprocess, distinct from both the signaling loop and native SFU.
 
-`caption-subscribe` is an acknowledged room-token-scoped mutation. Each subscribed viewer receives `caption-update` containing the room, room token, subscription, speaker account and display name, stream ID, utterance ID, sequence, and interim/final text. Final replaces the current partial. A distinct clear event drops a stopped speaker's visible text. Viewer buffers are discarded on unsubscribe or room epoch change. The server derives permitted microphone producers from current room membership and effective mute state. It ignores screen audio and starts one recognizer per eligible microphone in each room regardless of the viewer count.
+Caption viewers subscribe with `caption-subscribe`. The speaker separately authorizes microphone transcription with
+`caption-consent` for their current room connection. The server checks effective mute state and starts one recognizer
+per consenting microphone while at least one viewer is subscribed. Revocation, mute and room departure close that
+speaker's consumer. Consent resets on reconnect or room movement. The room displays whether Vosk is processing
+speaker audio, including for late arrivals. Screen audio is excluded.
 
-The SFU sends bounded Opus payloads to the child, which decodes and resamples audio to 16 kHz mono PCM. No speech data is written to disk or logged. Each speaker may hold up to 12 pending Opus packets, and sustained overload disables that room's captions with an availability message. The last viewer immediately removes the consumers and decoders. The worker may hold the model in memory for another 15 seconds. If the model or Python runtime is absent, opting into captions in a supported browser falls back to Web Speech recognition of **that participant's own unmuted microphone**. Only participants who enable browser captions publish text; other opted-in browser viewers receive it via authenticated, room-scoped Socket.IO messages. This is not a substitute for server-side transcription of all speakers. Some browsers have no SpeechRecognition implementation; those clients may be receive-only. A browser implementation may send microphone audio to a third-party speech provider. Server-backed captions can process the audio of other meeting participants when a viewer subscribes, even if those speakers did not enable captions themselves. Disclose both processing paths in the user-facing privacy notice before deployment. No browser caption transcript is written to server storage. Browser speech recognition fallback does not require a separate downloadable in-browser recognition model.
+The viewer receives room-scoped `caption-update` events with the room token, subscription, speaker, stream, utterance
+and sequence. Finals replace their partials and a clear event removes a stopped speaker's text. Viewer buffers are
+discarded on unsubscribe or room change. The worker decodes bounded Opus payloads to 16 kHz mono PCM. Rauma does not
+write caption audio or text to disk or logs. Each speaker may have 12 pending audio packets. Sustained overload
+disables that room's captions. The last viewer stops the consumers and decoders, while the model can stay loaded for
+another 15 seconds.
+
+Missing Vosk configuration shows “Captions unavailable.” The separate browser option shows text from speakers who
+explicitly allow browser recognition of their microphone. A browser may send audio to its speech provider. Rauma
+discloses that possibility before the speaker opts in. Browser provider processing and retention depend on the
+browser and provider. Browser-only text is relayed in the current room and Rauma does not store it.
+
+WebRTC encrypts transport to and from the SFU. The SFU operator can access media. Rauma does not provide
+operator-blind end-to-end encryption. The room shows who is recording using Rauma. Participants can still capture
+the meeting independently of Rauma.
 
 ## Background effects and devices
 
-The background-effects pipeline uses a pinned MediaPipe image-segmentation model and processes video frames in the browser. It handles segmenter failures by falling back to the original camera track. Actual segmentation quality and performance depend on browser, hardware and model availability. [MediaPipe Image Segmenter](https://developers.google.com/edge/mediapipe/solutions/vision/image_segmenter)
+The background-effects pipeline uses a pinned MediaPipe image-segmentation model and processes video frames in the browser. Effects require agreeing to download the runtime and model from jsDelivr and Google Cloud Storage. The pipeline handles segmenter failures by falling back to the original camera track. Actual segmentation quality and performance depend on browser, hardware and model availability. [MediaPipe Image Segmenter](https://developers.google.com/edge/mediapipe/solutions/vision/image_segmenter)
 
 Mic and camera arrows open the device menus. Input switching uses the current producer's `replaceTrack` and releases the previous raw input. A local preview or test while muted is separate from published media. Input choice, quality preference and speaker choice are stored locally. Speaker selection follows browser permission and `setSinkId` support. Browsers with `selectAudioOutput` may require a fresh user gesture to restore a saved device. Native picker and physical routing support depend on the browser, OS and active permission policy. [Audio output selection](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/selectAudioOutput)
 
@@ -101,4 +119,4 @@ Unscheduled live rooms may not have a persisted record until the host saves a co
 
 Host access and private-meeting approval remain required when using a team URL; possession of the team token does not bypass meeting admission. Team links are not a grant of host or moderator privileges.
 
-HTTP settings now skip polling hidden tabs and back off when the backend/API proxy is unavailable; errors are shown to the host with a manual retry instead of writing the same stack trace every five seconds. If captions display browser receive-only or network errors, use a supported browser and verify its microphone permission, or configure the server Vosk model for coverage of all microphone speakers.
+HTTP settings now skip polling hidden tabs and back off when the backend/API proxy is unavailable; errors are shown to the host with a manual retry instead of writing the same stack trace every five seconds. If captions display browser receive-only or network errors, use a supported browser and verify its microphone permission, or configure the server Vosk model for coverage of consenting microphone speakers.

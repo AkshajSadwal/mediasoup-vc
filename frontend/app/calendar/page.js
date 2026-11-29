@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, Plus, Video } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 
 const BACKEND_URL = "";
@@ -12,20 +12,25 @@ const sameDay = (a, b) => Boolean(a && b) && a.toDateString() === b.toDateString
 const formatDay = (date) => date.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
 
 export default function CalendarPage() {
+  return <Suspense fallback={<main role="status">Loading your calendar…</main>}><CalendarDate /></Suspense>;
+}
+
+function CalendarDate() {
+  const queryDate = useSearchParams().get("date");
+  const parsed = queryDate ? new Date(queryDate) : null;
+  const initialDate = parsed && Number.isFinite(parsed.getTime()) ? parsed : new Date();
+  return <Calendar key={queryDate || "today"} initialDate={initialDate} />;
+}
+
+function Calendar({ initialDate }) {
   const router = useRouter();
   const { data: session, status } = useSession();
   const [meetings, setMeetings] = useState([]);
-  const [month, setMonth] = useState(() => startOfMonth(new Date()));
-  const [selected, setSelected] = useState(() => new Date());
+  const [month, setMonth] = useState(() => startOfMonth(initialDate));
+  const [selected, setSelected] = useState(initialDate);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    const queryDate = new URLSearchParams(window.location.search).get("date");
-    if (!queryDate) return;
-    const parsed = new Date(queryDate);
-    if (Number.isFinite(parsed.getTime())) { setSelected(parsed); setMonth(startOfMonth(parsed)); }
-  }, []);
   useEffect(() => { if (status === "unauthenticated") router.replace("/login?callbackUrl=/calendar"); }, [status, router]);
   useEffect(() => {
     if (status !== "authenticated" || !session?.backendToken) return;
@@ -71,7 +76,7 @@ export default function CalendarPage() {
         <button onClick={() => router.push("/")} aria-label="Rauma home" className="flex items-center gap-3"><span className="brand-symbol"><Video size={19}/></span><span className="text-[21px] font-bold tracking-[-.05em]">rauma<span className="text-[#526bf6]">.</span></span></button>
         <div className="flex items-center gap-2"><button onClick={() => router.push("/")} className="secondary-button !min-h-10 !px-4 !py-2.5 text-[12px]"><ArrowLeft size={16}/> Home</button><button onClick={() => router.push("/schedule")} className="primary-button !min-h-10 !px-4 !py-2.5 text-[12px]"><Plus size={17}/> New meeting</button></div>
       </header>
-      <div className="mt-10 flex flex-wrap items-end justify-between gap-5"><div><p className="text-[11px] font-bold uppercase tracking-[.15em] text-[#526bf6]">Your workspace</p><h1 className="mt-2 text-[clamp(2.3rem,4.5vw,3.7rem)] font-bold tracking-[-.06em]">Meeting calendar<span className="text-[#526bf6]">.</span></h1><p className="mt-2 text-[14px] text-[#7d899e]">A clear view of what's on your schedule.</p></div><div className="rounded-2xl border border-[#dce4f0] bg-white px-5 py-3 shadow-[0_8px_25px_rgba(30,45,88,.04)]"><span className="block text-[11px] font-medium text-[#8793a8]">This month</span><span className="text-[22px] font-bold text-[#1b2844]">{visible.length} <span className="text-[12px] font-semibold text-[#8591a5]">meeting{visible.length === 1 ? "" : "s"}</span></span></div></div>
+      <div className="mt-10 flex flex-wrap items-end justify-between gap-5"><div><p className="text-[11px] font-bold uppercase tracking-[.15em] text-[#526bf6]">Your workspace</p><h1 className="mt-2 text-[clamp(2.3rem,4.5vw,3.7rem)] font-bold tracking-[-.06em]">Meeting calendar<span className="text-[#526bf6]">.</span></h1><p className="mt-2 text-[14px] text-[#7d899e]">A clear view of what&apos;s on your schedule.</p></div><div className="rounded-2xl border border-[#dce4f0] bg-white px-5 py-3 shadow-[0_8px_25px_rgba(30,45,88,.04)]"><span className="block text-[11px] font-medium text-[#8793a8]">This month</span><span className="text-[22px] font-bold text-[#1b2844]">{visible.length} <span className="text-[12px] font-semibold text-[#8591a5]">meeting{visible.length === 1 ? "" : "s"}</span></span></div></div>
       <div className="mt-7 grid gap-5 xl:grid-cols-[minmax(0,1fr)_310px]">
         <section className="min-w-0 overflow-hidden rounded-[24px] border border-[#e2e7f2] bg-white shadow-[0_16px_50px_rgba(35,51,99,.055)]">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#edf0f6] px-5 py-5 sm:px-6"><div><p className="text-[10px] font-bold uppercase tracking-[.14em] text-[#8c98af]">Your schedule</p><h2 className="text-[24px] font-bold tracking-[-.04em]">{month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</h2></div><div className="flex items-center gap-2"><button onClick={() => { const today = new Date(); setMonth(startOfMonth(today)); setSelected(today); }} className="min-h-10 rounded-xl border border-[#e2e7f1] px-4 text-[12px] font-bold text-[#5b6b87] hover:bg-[#f5f7ff]">Today</button><button onClick={() => chooseMonth(-1)} title="Previous month" aria-label="Previous month" className="grid h-10 w-10 place-items-center rounded-xl border border-[#e2e7f1] hover:bg-[#f5f7ff]"><ChevronLeft size={18}/></button><button onClick={() => chooseMonth(1)} title="Next month" aria-label="Next month" className="grid h-10 w-10 place-items-center rounded-xl border border-[#e2e7f1] hover:bg-[#f5f7ff]"><ChevronRight size={18}/></button></div></div>

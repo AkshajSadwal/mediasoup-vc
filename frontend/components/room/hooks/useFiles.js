@@ -152,7 +152,7 @@ export function useFiles(media, notify) {
       setDownload(null);
       setState({ phase: "waiting", file, bytes: 0 });
       try {
-        const { id } = await signal("offer", null, { name: file.name, size: file.size, recipient });
+        const { id } = await signal("offer", null, { name: file.name, size: file.size, type: file.type, recipient });
         if (current(entry)) entry.id = id;
       } catch (error) { fail(entry, error); }
     };

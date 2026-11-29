@@ -5,8 +5,8 @@ import { applyCaption, matchesCaption } from "./captionState";
 // to their speech provider; this is disclosed in the meeting UI.
 function startBrowserSpeech(scope, setView) {
   if (!scope.active || scope.mode !== "browser" || scope.recognition) return;
-  if (!scope.audioEnabled) {
-    setView((prior) => ({ ...prior, status: "Browser captions on. Unmute to transcribe your microphone." }));
+  if (!scope.audioEnabled || !scope.consent) {
+    setView((prior) => ({ ...prior, status: "Browser captions are on. Enable microphone transcription and unmute to share your speech." }));
     return;
   }
   const Engine = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -25,7 +25,7 @@ function startBrowserSpeech(scope, setView) {
   recognizer.interimResults = true;
   recognizer.lang = "en-US";
   recognizer.onresult = (event) => {
-    if (!scope.active || scope.recognition !== recognizer || !scope.audioEnabled) return;
+    if (!scope.active || scope.recognition !== recognizer || !scope.audioEnabled || !scope.consent) return;
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const result = event.results[i];
       const text = result?.[0]?.transcript?.trim().slice(0, 500);
@@ -47,7 +47,7 @@ function startBrowserSpeech(scope, setView) {
   recognizer.onend = () => {
     if (scope.recognition !== recognizer) return;
     scope.recognition = null;
-    if (!scope.active || !scope.audioEnabled || failed) return;
+    if (!scope.active || !scope.audioEnabled || !scope.consent || failed) return;
     scope.restart = window.setTimeout(() => startBrowserSpeech(scope, setView), 900);
   };
   try {
@@ -72,111 +72,119 @@ function stopBrowserSpeech(scope) {
   }
 }
 
+const eventFor = (mode) => mode === "browser" ? "browser-caption-subscribe" : "caption-subscribe";
+
 export function useCaptions(media, audioEnabled = false) {
   const subscription = useRef(null);
-  const [view, setView] = useState({ media: null, status: null, entries: {} });
+  const [view, setView] = useState({});
+  const [consent, setConsent] = useState({});
 
   useEffect(() => {
     if (!media) return;
     const receive = (event) => {
-      const id = subscription.current?.id;
-      if (subscription.current?.media !== media || !matchesCaption(event, {
-        roomId: media.live.roomId, roomToken: media.token, subscription: id,
+      const scope = subscription.current;
+      if (scope?.media !== media || !matchesCaption(event, {
+        roomId: media.live.roomId, roomToken: media.token, subscription: scope.id,
       })) return;
       setView((prior) => prior.media === media ? { ...prior, entries: applyCaption(prior.entries, event) } : prior);
     };
     const unavailable = (event) => {
       const scope = subscription.current;
-      if (event.roomToken !== media.token || event.subscription !== scope?.id || scope.media !== media) return;
-      // The Vosk worker failed after subscribe; keep captions usable by
-      // explicitly switching this viewer to browser fallback.
-      void fallback(scope);
+      if (scope?.media !== media || event.roomToken !== media.token || event.subscription !== scope.id) return;
+      subscription.current = null;
+      scope.active = false;
+      setView({ media, status: "Captions unavailable", entries: {} });
     };
-    async function fallback(scope) {
-      if (subscription.current !== scope || scope.mode === "browser") return;
-      try {
-        await media.ask("browser-caption-subscribe", { enabled: true, subscription: scope.id });
-        if (subscription.current !== scope) {
-          void media.ask("browser-caption-subscribe", { enabled: false, subscription: scope.id }).catch(() => undefined);
-          return;
-        }
-        scope.mode = "browser";
-        setView({ media, mode: "browser", status: "Browser captions on. Speech recognition is provided by your browser.", entries: {} });
-        startBrowserSpeech(scope, setView);
-      } catch (error) {
-        if (subscription.current !== scope) return;
-        subscription.current = null;
-        setView({ media, status: `Captions unavailable: ${error.message}`, entries: {} });
-      }
-    }
-    media.captionFallback = fallback;
     media.socket.on("caption-update", receive);
     media.socket.on("caption-status", unavailable);
     const timer = setInterval(() => {
       setView((prior) => {
-        const stale = Object.values(prior.entries).some((entry) => entry.text && Date.now() - entry.receivedAt > 8000);
+        const stale = Object.values(prior.entries || {}).some((entry) => entry.text && Date.now() - entry.receivedAt > 8000);
         if (!stale) return prior;
         return { ...prior, entries: Object.fromEntries(Object.entries(prior.entries).map(([id, entry]) =>
           [id, Date.now() - entry.receivedAt > 8000 ? { ...entry, text: "" } : entry])) };
       });
     }, 1000);
     return () => {
-      if (subscription.current?.media === media) {
-        const scope = subscription.current;
+      const scope = subscription.current;
+      if (scope?.media === media) {
         subscription.current = null;
         scope.active = false;
         stopBrowserSpeech(scope);
-        if (!media.closed) void media.ask(scope.mode === "browser" ? "browser-caption-subscribe" : "caption-subscribe",
-          { enabled: false, subscription: scope.id }).catch(() => undefined);
+        if (!media.closed) void media.ask(eventFor(scope.mode), { enabled: false, subscription: scope.id }).catch(() => undefined);
       }
-      media.captionFallback = null;
       media.socket.off("caption-update", receive);
       media.socket.off("caption-status", unavailable);
       clearInterval(timer);
-      setView((prior) => prior.media === media ? { media: null, status: null, entries: {} } : prior);
     };
   }, [media]);
 
   useEffect(() => {
     const scope = subscription.current;
-    if (!scope || scope.media !== media || scope.mode !== "browser") return;
+    if (scope?.media !== media || scope.mode !== "browser") return;
     scope.audioEnabled = audioEnabled;
-    if (audioEnabled) startBrowserSpeech(scope, setView);
-    else {
-      stopBrowserSpeech(scope);
-      setView((prior) => ({ ...prior, status: "Browser captions on. Unmute to transcribe your microphone." }));
-    }
+    if (audioEnabled && scope.consent) startBrowserSpeech(scope, setView);
+    else stopBrowserSpeech(scope);
   }, [media, audioEnabled]);
 
-  const toggle = async () => {
+  const toggle = async (mode) => {
     if (!media) return;
     const prior = subscription.current;
     if (prior?.media === media) {
       prior.active = false;
       subscription.current = null;
       stopBrowserSpeech(prior);
-      setView({ media, status: null, entries: {} });
-      await media.ask(prior.mode === "browser" ? "browser-caption-subscribe" : "caption-subscribe",
-        { enabled: false, subscription: prior.id }).catch(() => undefined);
+      setView({ media, entries: {} });
+      setConsent((state) => state.media === media ? { ...state, browser: false } : state);
+      await media.ask(eventFor(prior.mode), { enabled: false, subscription: prior.id }).catch(() => undefined);
       return;
     }
-    const scope = { id: crypto.randomUUID(), media, audioEnabled, active: true, mode: "server", recognition: null };
+    const scope = { id: crypto.randomUUID(), media, audioEnabled, active: true, mode, consent: false, recognition: null };
     subscription.current = scope;
-    setView({ media, status: "Connecting to server captions…", entries: {} });
+    setView({ media, mode, status: "Connecting to captions…", entries: {} });
     try {
-      await media.ask("caption-subscribe", { enabled: true, subscription: scope.id });
-      if (subscription.current === scope && scope.mode === "server") {
-        setView((prior) => ({ ...prior, status: "English server captions are on." }));
-      }
+      await media.ask(eventFor(mode), { enabled: true, subscription: scope.id });
+      if (subscription.current !== scope) return;
+      scope.ready = true;
+      setView((priorView) => ({ ...priorView, ready: true, status: mode === "server" ?
+        "English server captions are on." : "Browser captions are on. You can receive captions without sharing your microphone." }));
     } catch {
       if (subscription.current !== scope) return;
-      await media.captionFallback?.(scope);
+      subscription.current = null;
+      setView({ media, status: "Captions unavailable", entries: {} });
     }
   };
 
-  const visible = view.media === media ? view : { status: null, entries: {} };
-  return { toggle, status: visible.status, mode: visible.mode || "server",
-    enabled: subscription.current?.media === media,
-    lines: Object.entries(visible.entries).filter(([, entry]) => entry.text)
+  const setSpeakerConsent = async (mode, enabled) => {
+    if (!media) return;
+    const scope = subscription.current;
+    if (mode === "browser" && (scope?.media !== media || scope.mode !== "browser" || !scope.ready)) return;
+    if (mode === "browser" && !enabled) {
+      scope.consent = false;
+      stopBrowserSpeech(scope);
+    }
+    setConsent((prior) => ({ ...(prior.media === media ? prior : {}), media, busy: true, error: "" }));
+    try {
+      await media.ask("caption-consent", { mode, enabled });
+      if (mode === "browser" && subscription.current === scope && scope.active) {
+        scope.consent = enabled;
+        if (enabled) startBrowserSpeech(scope, setView);
+        else setView((prior) => ({ ...prior, status: "Browser captions are on. Microphone transcription is off." }));
+      }
+      const browserEnabled = enabled && subscription.current === scope && !!scope?.active;
+      setConsent((prior) => prior.media === media ? { ...prior, busy: false,
+        [mode]: mode === "server" ? enabled : browserEnabled,
+      } : prior);
+    } catch {
+      setConsent((prior) => prior.media === media ? { ...prior, busy: false, error: "Could not update microphone transcription. Try again." } : prior);
+    }
+  };
+
+  const visible = view.media === media ? view : {};
+  const speaker = consent.media === media ? consent : {};
+  return { toggle, setSpeakerConsent, status: visible.status, mode: visible.mode, ready: visible.ready,
+    serverConsent: !!speaker.server, browserConsent: visible.mode === "browser" && !!speaker.browser,
+    consentBusy: !!speaker.busy, consentError: speaker.error,
+    lines: Object.entries(visible.entries || {}).filter(([, entry]) => entry.text)
       .sort((a, b) => b[1].receivedAt - a[1].receivedAt).slice(0, 2) };
 }

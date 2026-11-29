@@ -10,7 +10,10 @@ const rooms = Object.create(null);
 const roomCreationPromises = new Map();
 
 export const createRoom = async (roomName, socketId, adminUserId = null) => {
+  const worker = getWorker();
+  if (!worker || worker.closed) throw new Error("Meeting media is temporarily unavailable.");
   const existingRoom = rooms[roomName];
+  if (existingRoom?.router.closed) throw new Error("Meeting media is temporarily unavailable.");
 
   if (existingRoom) {
     if (!existingRoom.peers.includes(socketId)) {
@@ -25,7 +28,7 @@ export const createRoom = async (roomName, socketId, adminUserId = null) => {
 
   if (!creationPromise) {
     creationPromise = (async () => {
-      const router = await getWorker().createRouter({
+      const router = await worker.createRouter({
         mediaCodecs: getMediaCodecs(),
       });
 
@@ -37,6 +40,7 @@ export const createRoom = async (roomName, socketId, adminUserId = null) => {
       );
 
       const observer = await router.createAudioLevelObserver({ maxEntries: 1, threshold: -58, interval: 580 }).catch(() => null);
+      if (router.closed || worker.closed) throw new Error("Meeting media is temporarily unavailable.");
       room.audioObserver = observer;
       let namespace;
       let changedAt = 0;

@@ -1,39 +1,9 @@
-import fs from "fs";
-import path from "path";
-import crypto from "crypto";
-import { fileURLToPath } from "url";
+import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
+import { readStore, usersFile, writeStore } from "../persistence.js";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const dataDir = path.resolve(__dirname, "../../../data");
-const usersPath = path.join(dataDir, "users.json");
-
-const ensureStore = () => {
-  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  if (!fs.existsSync(usersPath)) {
-    fs.writeFileSync(usersPath, "[]\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
-  }
-  // Protect both newly-created and pre-existing local account stores.
-  if (process.platform !== "win32") fs.chmodSync(usersPath, 0o600);
-};
-
-const readUsers = () => {
-  ensureStore();
-  try {
-    const parsed = JSON.parse(fs.readFileSync(usersPath, "utf8"));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (error) {
-    throw new Error(`Could not read users store: ${error.message}`);
-  }
-};
-
-const writeUsers = (users) => {
-  ensureStore();
-  const tempPath = `${usersPath}.tmp`;
-  fs.writeFileSync(tempPath, `${JSON.stringify(users, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  if (process.platform !== "win32") fs.chmodSync(tempPath, 0o600);
-  fs.renameSync(tempPath, usersPath);
-};
+const readUsers = () => readStore(usersFile(), "id");
+const writeUsers = (users, options) => writeStore(usersFile(), "id", users, options);
 
 const normalizeUsername = (username) => String(username || "").trim().toLowerCase();
 const normalizeEmail = (email) => String(email || "").trim().toLowerCase();
@@ -52,74 +22,90 @@ export const sanitizeUser = (user) => {
   };
 };
 
-export const createPasswordUser = ({ username, password }) => {
-  const cleanUsername = String(username || "").trim();
-  const users = readUsers();
+export class AuthError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
 
+function active(record) {
+  return record && !record.deletionPending;
+}
+
+const maxPasswordJobs = 4;
+let passwordJobs = 0;
+const activeAccounts = new Map();
+
+async function derivePassword(password, salt, account) {
+  const active = activeAccounts.get(account) || 0;
+  if (passwordJobs >= maxPasswordJobs || active >= 2) throw new AuthError("Authentication is busy. Try again shortly.", 429);
+  passwordJobs++;
+  activeAccounts.set(account, active + 1);
+  try {
+    return await new Promise((resolve, reject) => crypto.scrypt(password, salt, 64,
+      (error, bytes) => error ? reject(error) : resolve(bytes)));
+  } finally {
+    passwordJobs--;
+    const remaining = activeAccounts.get(account) - 1;
+    if (remaining) activeAccounts.set(account, remaining);
+    else activeAccounts.delete(account);
+  }
+}
+
+export const createPasswordUser = async ({ username, password }) => {
+  const cleanUsername = typeof username === "string" ? username.trim() : "";
   if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(cleanUsername)) {
-    throw new Error("Username must be 3-32 characters and use letters, numbers, _, ., or -.");
+    throw new AuthError("Username must be 3-32 characters and use letters, numbers, _, ., or -.");
   }
-
   if (typeof password !== "string" || password.length < 8 || password.length > 128) {
-    throw new Error("Password must be between 8 and 128 characters.");
-  }
-
-  if (users.some((user) => user.username?.toLowerCase() === cleanUsername.toLowerCase())) {
-    throw new Error("Username is already taken.");
+    throw new AuthError("Password must be between 8 and 128 characters.");
   }
 
   const salt = crypto.randomBytes(16).toString("hex");
-  const passwordHash = crypto.scryptSync(password, salt, 64).toString("hex");
-
+  const passwordHash = (await derivePassword(password, salt, normalizeUsername(cleanUsername))).toString("hex");
+  const users = readUsers();
+  if (users.some((user) => normalizeUsername(user.username) === normalizeUsername(cleanUsername))) {
+    throw new AuthError("Username is already taken.", 409);
+  }
   const user = {
-    id: crypto.randomUUID(),
-    username: cleanUsername,
-    email: null,
-    name: cleanUsername,
-    displayName: cleanUsername,
-    image: null,
-    avatarUrl: null,
-    provider: "credentials",
-    passwordSalt: salt,
-    passwordHash,
-    createdAt: new Date().toISOString(),
+    id: crypto.randomUUID(), username: cleanUsername,
+    email: null, name: cleanUsername, displayName: cleanUsername,
+    image: null, avatarUrl: null, provider: "credentials",
+    passwordSalt: salt, passwordHash, createdAt: new Date().toISOString(),
   };
-
   users.push(user);
   writeUsers(users);
   return sanitizeUser(user);
 };
 
-export const verifyPasswordUser = ({ username, password }) => {
+const dummySalt = crypto.randomBytes(16).toString("hex");
+const dummyHash = crypto.randomBytes(64);
+
+export const verifyPasswordUser = async ({ username, password }) => {
   if (typeof password !== "string" || password.length < 8 || password.length > 128 ||
       typeof username !== "string" || username.length > 128) return null;
   const cleanUsername = normalizeUsername(username);
-  const users = readUsers();
-  const user = users.find((item) => normalizeUsername(item.username) === cleanUsername);
-
-  if (!user || !user.passwordHash || !user.passwordSalt) return null;
-
-  const derived = crypto.scryptSync(password, user.passwordSalt, 64);
-  const expected = Buffer.from(user.passwordHash, "hex");
-  if (expected.length !== derived.length || !crypto.timingSafeEqual(expected, derived)) {
-    return null;
-  }
-
-  return sanitizeUser(user);
+  const user = readUsers().find((item) => normalizeUsername(item.username) === cleanUsername);
+  const ownsHash = active(user) && typeof user.passwordSalt === "string" && /^[a-f0-9]{128}$/i.test(user.passwordHash);
+  const derived = await derivePassword(password, ownsHash ? user.passwordSalt : dummySalt, cleanUsername);
+  const expected = ownsHash ? Buffer.from(user.passwordHash, "hex") : dummyHash;
+  if (!crypto.timingSafeEqual(expected, derived) || !ownsHash) return null;
+  // A profile or deletion change may have committed while scrypt ran.
+  const current = readUsers().find((entry) => entry.id === user.id);
+  return active(current) && current.passwordHash === user.passwordHash ? sanitizeUser(current) : null;
 };
 
-export const upsertGoogleUser = ({ providerAccountId, email, name, image }) => {
+export const upsertGoogleUser = ({ providerAccountId, email, emailVerified, name, image }) => {
+  if (emailVerified !== true || !email) throw new AuthError("Google account verification is required.", 403);
   const users = readUsers();
   const normalizedEmail = normalizeEmail(email);
-  const index = users.findIndex(
-    (user) =>
-      user.provider === "google" &&
-      user.providerAccountId === providerAccountId,
-  );
-
-  if (index >= 0) {
-    const existing = users[index];
-    existing.email = normalizedEmail || existing.email || null;
+  const existing = users.find((user) => user.provider === "google" && user.providerAccountId === providerAccountId);
+  if (existing && !active(existing)) throw new AuthError("This account is unavailable.", 403);
+  const emailInUse = users.some((user) => user.id !== existing?.id && normalizedEmail === normalizeEmail(user.email));
+  if (existing) {
+    // The previously established Google subject remains authoritative even if a reported email now collides.
+    if (!emailInUse) existing.email = normalizedEmail;
     existing.name = name || existing.name || existing.email || "Google User";
     existing.displayName = existing.displayName || existing.name;
     existing.image = image || existing.image || null;
@@ -127,22 +113,7 @@ export const upsertGoogleUser = ({ providerAccountId, email, name, image }) => {
     writeUsers(users);
     return sanitizeUser(existing);
   }
-
-  const emailOwnerIndex = normalizedEmail
-    ? users.findIndex((user) => normalizeEmail(user.email) === normalizedEmail)
-    : -1;
-
-  if (emailOwnerIndex >= 0 && users[emailOwnerIndex].provider !== "google") {
-    const existing = users[emailOwnerIndex];
-    existing.provider = "google";
-    existing.providerAccountId = providerAccountId;
-    existing.name = name || existing.name;
-    existing.displayName = existing.displayName || existing.name;
-    existing.image = image || existing.image;
-    existing.avatarUrl = existing.avatarUrl || null;
-    writeUsers(users);
-    return sanitizeUser(existing);
-  }
+  if (emailInUse) throw new AuthError("Sign in using the account's existing method.", 409);
 
   const baseUsername = String((email || name || "google-user").split("@")[0])
     .replace(/[^a-zA-Z0-9_.-]/g, "")
@@ -179,7 +150,7 @@ export const upsertGoogleUser = ({ providerAccountId, email, name, image }) => {
 export const updateUserProfile = (userId, { displayName, avatarUrl } = {}) => {
   const users = readUsers();
   const user = users.find((item) => item.id === userId);
-  if (!user) return null;
+  if (!active(user)) return null;
 
   if (displayName !== undefined) {
     const cleanName = String(displayName || "").trim();
@@ -197,7 +168,7 @@ export const updateUserProfile = (userId, { displayName, avatarUrl } = {}) => {
 
 export const getUserById = (userId) => {
   const users = readUsers();
-  return sanitizeUser(users.find((user) => user.id === userId));
+  return sanitizeUser(users.find((user) => user.id === userId && active(user)));
 };
 
 const getAuthSecret = () => {
@@ -215,46 +186,116 @@ export const assertAuthConfiguration = () => {
 
 const encodePart = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const decodePart = (value) => JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
-
-export const createAuthToken = (user) => {
-  const header = encodePart({ alg: "HS256", typ: "JWT" });
-  const payload = encodePart({
-    sub: user.id,
-    iat: Math.floor(Date.now() / 1000),
-    exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7,
-  });
-  const unsigned = `${header}.${payload}`;
-  const signature = crypto
-    .createHmac("sha256", getAuthSecret())
-    .update(unsigned)
-    .digest("base64url");
-
-  return `${unsigned}.${signature}`;
+const seconds = () => Math.floor(Date.now() / 1000);
+const sessionAge = 7 * 24 * 60 * 60;
+const accessAge = 5 * 60;
+const audience = { access: "rauma-api-and-socket", session: "rauma-session-bridge" };
+const invalidations = new EventEmitter();
+export const onAuthRevoked = (handler) => {
+  invalidations.on("revoked", handler);
+  return () => invalidations.off("revoked", handler);
 };
 
-export const verifyAuthToken = (token) => {
+function signAuth(claims, kind, exp) {
+  const unsigned = encodePart({ alg: "HS256", typ: "JWT" }) + "." +
+    encodePart({ ...claims, exp, iss: "rauma", aud: audience[kind], ver: 2 });
+  return unsigned + "." + crypto.createHmac("sha256", getAuthSecret()).update(unsigned).digest("base64url");
+}
+
+export function createAuthToken(user, kind = "access", method = "password") {
+  const iat = seconds();
+  return signAuth({ sub: user.id, sid: crypto.randomUUID(), iat, authTime: iat, method, sessionUntil: iat + sessionAge },
+    kind, iat + (kind === "session" ? sessionAge : accessAge));
+}
+
+export function verifyAuthClaims(token, kind = "access") {
+  if (typeof token !== "string" || token.length > 2048 || !/^[\w-]+\.[\w-]+\.[\w-]{43}$/.test(token)) return null;
   try {
-    if (typeof token !== "string") return null;
-    const parts = token.split(".");
-    if (parts.length !== 3) return null;
-
-    const [header, payload, signature] = parts;
-    const expected = crypto
-      .createHmac("sha256", getAuthSecret())
-      .update(`${header}.${payload}`)
-      .digest("base64url");
-
-    if (signature.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
-      return null;
-    }
-
+    const [header, payload, signature] = token.split(".");
+    const expected = crypto.createHmac("sha256", getAuthSecret()).update(header + "." + payload).digest("base64url");
+    if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return null;
+    const metadata = decodePart(header);
+    if (metadata?.alg !== "HS256" || metadata.typ !== "JWT") return null;
     const decoded = decodePart(payload);
-    if (!decoded?.sub || Number(decoded.exp) <= Math.floor(Date.now() / 1000)) {
-      return null;
-    }
-
-    return getUserById(decoded.sub);
+    const now = seconds();
+    if (typeof decoded?.sub !== "string" || !Number.isSafeInteger(decoded.iat) || !Number.isSafeInteger(decoded.exp) ||
+        decoded.iat <= 0 || decoded.iat > now || decoded.exp <= now || decoded.exp > decoded.iat + sessionAge) return null;
+    const legacy = decoded.ver === undefined && decoded.aud === undefined && decoded.iss === undefined;
+    if (!legacy && (decoded.ver !== 2 || decoded.iss !== "rauma" || decoded.aud !== audience[kind] ||
+        typeof decoded.sid !== "string" || !/^[a-f0-9-]{36}$|^[a-f0-9]{64}$/.test(decoded.sid) ||
+        !Number.isSafeInteger(decoded.authTime) || decoded.authTime <= 0 || decoded.authTime > decoded.iat ||
+        !Number.isSafeInteger(decoded.sessionUntil) || decoded.sessionUntil < decoded.exp ||
+        decoded.sessionUntil > decoded.authTime + sessionAge || !["password", "google", "legacy"].includes(decoded.method) ||
+        (kind === "access" && decoded.exp > decoded.iat + accessAge))) return null;
+    const sid = legacy ? crypto.createHash("sha256").update(token).digest("hex") : decoded.sid;
+    const user = readUsers().find((item) => item.id === decoded.sub);
+    if (!active(user) || user.revokedSessions?.some((session) => session.id === sid && session.until > now) ||
+        (user.revokeThrough && (legacy ? decoded.iat : decoded.authTime) <= user.revokeThrough)) return null;
+    return { user: sanitizeUser(user), sid, exp: decoded.exp, authTime: legacy ? decoded.iat : decoded.authTime,
+      method: legacy ? "legacy" : decoded.method, sessionUntil: legacy ? decoded.exp : decoded.sessionUntil, legacy };
   } catch {
     return null;
   }
-};
+}
+
+export const verifyAuthToken = (token) => verifyAuthClaims(token)?.user ?? null;
+
+export function exchangeAuthToken(token) {
+  const state = verifyAuthClaims(token, "session");
+  if (!state) return null;
+  const iat = seconds();
+  const { user, sid, authTime, method, sessionUntil } = state;
+  const claims = { sub: user.id, sid, iat, authTime, method, sessionUntil };
+  const expiresAt = Math.min(iat + accessAge, sessionUntil);
+  return { user, expiresAt, accessToken: signAuth(claims, "access", expiresAt),
+    ...(state.legacy ? { sessionToken: signAuth(claims, "session", sessionUntil) } : {}) };
+}
+
+export function beginAccountDeletion(id) {
+  const users = readUsers();
+  const index = users.findIndex((entry) => entry.id === id);
+  if (index < 0) return null;
+  const user = users[index];
+  if (user.deletionPending) return user;
+  const tombstone = { id, username: user.username, email: user.email, provider: user.provider,
+    providerAccountId: user.providerAccountId, avatarUrl: user.avatarUrl, deletionPending: true };
+  users[index] = tombstone;
+  try { writeUsers(users, { refreshBackup: true }); }
+  finally { invalidations.emit("revoked", { userId: id, sid: null }); }
+  return tombstone;
+}
+
+export const pendingAccountDeletions = () => readUsers().filter((user) => user.deletionPending);
+
+export const userOwnsAvatarElsewhere = (id, avatar) =>
+  readUsers().some((user) => user.id !== id && active(user) && user.avatarUrl === avatar);
+
+export function completeAccountDeletion(id) {
+  const users = readUsers();
+  const index = users.findIndex((entry) => entry.id === id && entry.deletionPending);
+  if (index < 0) return;
+  // If the final primary rename succeeds and the backup refresh does not, the
+  // prior backup contains only this opaque marker, never credentials or profile data.
+  users[index] = { id, deletionPending: true };
+  writeUsers(users, { refreshBackup: true });
+  users.splice(index, 1);
+  writeUsers(users, { refreshBackup: true });
+}
+
+export function revokeAuthToken(token) {
+  const state = verifyAuthClaims(token, "session");
+  if (!state) return;
+  const now = seconds();
+  const users = readUsers();
+  const user = users.find(({ id }) => id === state.user.id);
+  if (!active(user)) return;
+  const revoked = (user.revokedSessions || []).filter(({ until }) => until > now);
+  if (revoked.length >= 128) {
+    user.revokeThrough = now;
+    user.revokedSessions = [];
+  } else {
+    user.revokedSessions = [...revoked, { id: state.sid, until: state.sessionUntil }];
+  }
+  try { writeUsers(users); }
+  finally { invalidations.emit("revoked", { userId: user.id, sid: user.revokeThrough === now ? null : state.sid }); }
+}

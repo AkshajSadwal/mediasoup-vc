@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { io } from "socket.io-client";
+import { getSession } from "next-auth/react";
 import { captureInput, inputConstraints, mediaPreferences, saveMediaPreferences } from "./mediaDevices";
 import { request, RoomMedia } from "./roomMedia";
 
@@ -35,6 +36,8 @@ function readTeamToken(meetingId) {
 }
 
 export function useMeetingSession({ meetingId, userId, token, authReady, router, notify }) {
+  const latestToken = useRef(token);
+  const hasToken = Boolean(token);
   const connection = useRef(null);
   const capture = useRef(null);
   const screen = useRef(null);
@@ -210,6 +213,16 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
   };
 
   useEffect(() => {
+    if (latestToken.current === token) return;
+    latestToken.current = token;
+    const socket = connection.current;
+    if (token && socket?.connected) socket.timeout(5000).emit("auth-renew", { token }, (error, ack) => {
+      if (error || !ack?.ok) notify("Could not renew the meeting connection. It will reconnect when needed.");
+    });
+    if (token && socket && !socket.connected && !socket.active && socket.dataReconnectAllowed) socket.connect();
+  }, [token, notify]);
+
+  useEffect(() => {
     if (!authReady) return;
     let disposed = false;
     let gen = 0;
@@ -233,15 +246,17 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
       return finalized;
     };
     const begin = async () => {
-      if (!token) return router.replace(`/login?callbackUrl=${encodeURIComponent(route)}`);
+      if (!hasToken || !latestToken.current) return router.replace(`/login?callbackUrl=${encodeURIComponent(route)}`);
       const check = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${latestToken.current}` },
       });
       if (disposed) return;
       if (check.ok && !(await check.json()).open) return router.replace(`/waiting/${meetingId}`);
       if (!check.ok && check.status !== 404) throw new Error(`Meeting check failed (${check.status}).`);
       if (disposed) return;
-      socket = io(`${socketOrigin}/mediasoup`, { path: "/socket.io", auth: { token } });
+      socket = io(`${socketOrigin}/mediasoup`, {
+        path: "/socket.io", auth: (send) => send({ token: latestToken.current }), autoConnect: false,
+      });
       connection.current = socket;
       let pending = new Map();
       let closed = new Set();
@@ -336,16 +351,45 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
       const updatePeer = (data) => {
         setParticipants((previous) => previous.map((entry) => entry.peerId === data.peerId ? { ...entry, ...data } : entry));
       };
-      socket.on("connect", join);
+      let authExpired = false;
+      let recoveringAuth = false;
+      const recoverAuth = async () => {
+        if (recoveringAuth || replaced || disposed) return;
+        recoveringAuth = true;
+        const previous = latestToken.current;
+        try {
+          const session = await getSession({ broadcast: false });
+          if (disposed || replaced) return;
+          if (session?.user?.id === userId && session.backendToken && session.backendToken !== previous) {
+            latestToken.current = session.backendToken;
+            socket.connect();
+          } else {
+            socket.dataReconnectAllowed = true;
+            notify("Your meeting authentication expired. Sign in again if it does not reconnect.");
+          }
+        } finally {
+          recoveringAuth = false;
+        }
+      };
+      socket.on("connect", () => {
+        authExpired = socket.dataReconnectAllowed = false;
+        void join();
+      });
+      socket.on("auth-expired", () => { authExpired = true; });
+      socket.on("media-unavailable", () => notify("Meeting media is temporarily unavailable. Reconnecting…"));
       socket.on("disconnect", (reason) => {
         reset("disconnected");
+        if (authExpired) void recoverAuth();
         if (!disposed && !replaced && reason !== "io server disconnect") notify("Connection lost. Reconnecting…");
       });
       socket.on("session-replaced", () => {
         replaced = true;
         notify("This account joined from another connection.");
       });
-      socket.on("connect_error", (error) => notify(error.message === "AUTH_REQUIRED" ? "Please sign in again." : "Server connection failed."));
+      socket.on("connect_error", (error) => {
+        if (error.message === "AUTH_REQUIRED") void recoverAuth();
+        else notify("Server connection failed.");
+      });
       socket.on("room-move-prepare", async ({ roomToken, id }) => {
         const room = current.current;
         if (room?.token !== roomToken) return;
@@ -429,6 +473,7 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
         reactionTimer = setTimeout(() => setReaction(null), 2800);
       });
       socket.on("admin-removed", ({ reason }) => { notify(reason); router.replace("/"); });
+      socket.connect();
     };
     begin().catch((error) => { if (!disposed) notify(error.message); });
     return () => {
@@ -444,7 +489,7 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
       cameraTrack.current = null;
       setCamera(null); setMic(null); setRawVideoTrack(null);
     };
-  }, [meetingId, userId, token, authReady, router, notify, stopScreen, releaseCamera, watchDevice]);
+  }, [meetingId, userId, hasToken, authReady, router, notify, stopScreen, releaseCamera, watchDevice]);
 
   const toggle = async (kind) => {
     const room = current.current;

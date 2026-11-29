@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: mediasoup-frontend:latest
+          image: mediasoup-frontend:0.1.0-remediation.1
           imagePullPolicy: Never
 
           ports:

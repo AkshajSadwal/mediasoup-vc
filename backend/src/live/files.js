@@ -63,7 +63,10 @@ function openTransfer(peer, data, callback) {
   requireCondition(allowed(peer, "files") && recipient?.ready && recipient !== peer &&
     recipient.roomName === peer.roomName && Number.isInteger(data.size) && data.size > 0 && data.size <= MAX_FILE_BYTES);
   requireCondition(!peer.transfers?.size && !recipient.transfers?.size, "A sender or recipient is already transferring a file.");
-  const file = { name: safeFileName(data.name), size: data.size, sender: peer.displayName };
+  const type = typeof data.type === "string" && data.type.length <= 100 &&
+    /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(data.type) ?
+    data.type.toLowerCase() : "application/octet-stream";
+  const file = { name: safeFileName(data.name), size: data.size, type, sender: peer.displayName };
   const transfer = { id: crypto.randomUUID(), sender: peer, recipient, file, received: 0, acknowledged: 0 };
   transfers.set(transfer.id, transfer);
   trackPeer(peer, transfer);

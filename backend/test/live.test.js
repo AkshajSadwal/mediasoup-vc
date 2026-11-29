@@ -256,6 +256,9 @@ test("recording is finalized through an acknowledged breakout move before room r
   const { id, host, member } = await meeting();
   const { producer } = await addMic(member, 5511);
   assert.ok((await member.live("recording", { active: true })).ok);
+  const observer = socket("late-recording-observer");
+  const { live } = await observer.joinMeeting(id);
+  assert.equal(live.members.find(({ userId }) => userId === "member").recording, true);
   assert.ok((await host.live("breakout-create", { title: "Recording move" })).ok);
   const room = host.snapshot().breakouts[0].id;
   assert.ok((await host.live("breakout-assign", { room, userId: "member" })).ok);
@@ -269,7 +272,7 @@ test("recording is finalized through an acknowledged breakout move before room r
   const latest = await member.joinMeeting(id);
   assert.equal(latest.live.roomId, room);
   assert.equal(latest.live.members[0].recording, false);
-  host.disconnect(); member.disconnect();
+  observer.disconnect(); host.disconnect(); member.disconnect();
 });
 
 test("file offer enforces the exact cap, recipient ownership and cancellation on revoke and disconnect", async () => {
@@ -438,7 +441,9 @@ test("team tokens are meeting-scoped, private admission remains required, and du
 
 test("caption viewer scope, one recognizer per microphone, ordered partial/final and mute isolation", async () => {
   const active = new Map();
+  let recognizers = 0;
   setCaptionAdapter({ ready: async () => undefined, idle() {}, start(id, _channels, update) {
+    recognizers++;
     active.set(id, update);
     return { packet: () => true, close: () => active.delete(id) };
   } });
@@ -452,12 +457,20 @@ test("caption viewer scope, one recognizer per microphone, ordered partial/final
   await host.live("breakout-start");
   await outsider.joinMeeting(id);
   await addMic(member, 7723);
+  await addMic(host, 7724);
   const subscription = () => ({ enabled: true, subscription: crypto.randomUUID() });
   assert.ok((await viewer.signal("caption-subscribe", subscription())).ok);
   assert.ok((await host.signal("caption-subscribe", subscription())).ok);
   assert.ok((await outsider.signal("caption-subscribe", subscription())).ok);
+  assert.equal(recognizers, 0);
+  assert.equal(viewer.snapshot().captionProcessing, false);
+  assert.ok((await member.signal("caption-consent", { mode: "server", enabled: true })).ok);
   for (let i = 0; i < 50 && !active.size; i++) await sleep(5);
   assert.equal(active.size, 1);
+  assert.equal(recognizers, 1);
+  for (let i = 0; i < 50 && !viewer.snapshot().captionProcessing; i++) await sleep(5);
+  assert.equal(viewer.snapshot().captionProcessing, true);
+  assert.equal(outsider.snapshot().captionProcessing, false);
   const send = [...active.values()][0];
   send({ type: "result", final: false, text: "one" });
   send({ type: "result", final: false, text: "one two" });
@@ -469,12 +482,46 @@ test("caption viewer scope, one recognizer per microphone, ordered partial/final
   assert.equal(events[0].roomToken, viewer.token);
   assert.ok(!outsider.events.some(({ name }) => name === "caption-update"));
   assert.ok(!member.events.some(({ name }) => name === "caption-update"));
-  await member.signal("audio-state", { enabled: false });
+  const late = socket("caption-late");
+  assert.equal((await late.joinMeeting(id)).live.captionProcessing, true);
+  assert.ok((await member.signal("caption-consent", { mode: "server", enabled: false })).ok);
   assert.equal(active.size, 0);
+  assert.equal(late.snapshot().captionProcessing, false);
   send({ type: "result", final: false, text: "must not escape" });
   assert.equal(viewer.events.filter(({ name }) => name === "caption-update").at(-1).data.type, "clear");
-  host.disconnect(); viewer.disconnect(); member.disconnect(); outsider.disconnect();
+  const restored = socket("member");
+  assert.ok((await restored.joinMeeting(id)).live);
+  await addMic(restored, 7725);
+  assert.equal(recognizers, 1);
+  assert.ok((await restored.signal("caption-consent", { mode: "server", enabled: true })).ok);
+  for (let i = 0; i < 50 && !active.size; i++) await sleep(5);
+  assert.equal(active.size, 1);
+  await restored.signal("audio-state", { enabled: false });
+  assert.equal(active.size, 0);
+  host.disconnect(); viewer.disconnect(); restored.disconnect(); outsider.disconnect(); late.disconnect();
   setCaptionAdapter(new VoskAdapter());
+});
+
+test("browser caption relay requires independent opt-in", async () => {
+  const { host, member } = await meeting();
+  await addMic(member, 7730);
+  const subscription = crypto.randomUUID();
+  const browser = (peer, id, enabled) => peer.signal("browser-caption-subscribe", { subscription: id, enabled });
+  const consent = (enabled) => member.signal("caption-consent", { mode: "browser", enabled });
+  const publish = () => member.signal("browser-caption-publish", {
+    final: true, text: "synthetic speech", streamId: crypto.randomUUID(), utteranceId: crypto.randomUUID(), sequence: 1,
+  });
+  assert.match((await consent(true)).error, /first/);
+  assert.ok((await browser(member, subscription, true)).ok);
+  assert.ok((await browser(host, crypto.randomUUID(), true)).ok);
+  assert.match((await publish()).error, /consent/);
+  assert.ok((await consent(true)).ok);
+  assert.ok((await browser(member, crypto.randomUUID(), false)).ok);
+  assert.ok((await publish()).ok);
+  assert.equal(host.events.filter(({ name }) => name === "caption-update").length, 1);
+  assert.ok((await consent(false)).ok);
+  assert.match((await publish()).error, /consent/);
+  host.disconnect(); member.disconnect();
 });
 
 test("missing server caption configuration reports availability without allocating a viewer", async () => {

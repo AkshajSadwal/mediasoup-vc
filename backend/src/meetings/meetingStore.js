@@ -1,20 +1,6 @@
-import fs from "fs";
-import path from "path";
-import crypto from "crypto";
-import { fileURLToPath } from "url";
+import crypto from "node:crypto";
+import { meetingsFile, readStore, writeStore } from "../persistence.js";
 import { emptyConfiguration, hashTeamToken, teamForToken, validateConfiguration } from "./configuration.js";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const dataDir = path.resolve(__dirname, "../../../data");
-const storePath = () => process.env.RAUMA_MEETINGS_FILE || path.join(dataDir, "meetings.json");
-
-const ensureStore = () => {
-  const meetingsPath = storePath();
-  fs.mkdirSync(path.dirname(meetingsPath), { recursive: true, mode: 0o700 });
-  if (!fs.existsSync(meetingsPath)) fs.writeFileSync(meetingsPath, "[]\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
-  if (process.platform !== "win32") fs.chmodSync(meetingsPath, 0o600);
-};
 
 const normalizeMeeting = (meeting) => ({
   ...meeting,
@@ -25,20 +11,8 @@ const normalizeMeeting = (meeting) => ({
   moderatorUserIds: Array.isArray(meeting.moderatorUserIds) ? meeting.moderatorUserIds : [],
 });
 
-const readMeetings = () => {
-  ensureStore();
-  const parsed = JSON.parse(fs.readFileSync(storePath(), "utf8"));
-  return Array.isArray(parsed) ? parsed.map(normalizeMeeting) : [];
-};
-
-const writeMeetings = (meetings) => {
-  ensureStore();
-  const meetingsPath = storePath();
-  const tempPath = `${meetingsPath}.tmp`;
-  fs.writeFileSync(tempPath, `${JSON.stringify(meetings, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  if (process.platform !== "win32") fs.chmodSync(tempPath, 0o600);
-  fs.renameSync(tempPath, meetingsPath);
-};
+const readMeetings = () => readStore(meetingsFile(), "roomId").map(normalizeMeeting);
+const writeMeetings = (meetings, options) => writeStore(meetingsFile(), "roomId", meetings, options);
 
 export const createMeeting = ({ hostUserId, hostName, title, scheduledAt, visibility = "public" }) => {
   if (!["public", "private"].includes(visibility)) throw new Error("Invalid meeting visibility.");
@@ -252,6 +226,24 @@ export function admitTeam(roomId, account, token) {
   });
   return requested;
 }
+
+export function forgetMeetingAccount(id) {
+  const meetings = readMeetings();
+  for (const meeting of meetings) {
+    if (meeting.hostUserId === id) meeting.hostName = "Deleted account";
+    for (const key of ["attendeeUserIds", "approvedUserIds", "moderatorUserIds"]) {
+      meeting[key] = meeting[key].filter((userId) => userId !== id);
+    }
+    meeting.joinRequests = meeting.joinRequests.filter(({ userId }) => userId !== id);
+    if (meeting.teamMembers) meeting.teamMembers = meeting.teamMembers.filter(({ userId }) => userId !== id);
+    if (meeting.configuration?.overrides) delete meeting.configuration.overrides[id];
+    if (meeting.configuration?.assignments) delete meeting.configuration.assignments[id];
+    if (meeting.breakoutSession?.assignments) delete meeting.breakoutSession.assignments[id];
+  }
+  // Rewriting both copies also cleans up a prior attempt that stopped after replacing the primary.
+  writeMeetings(meetings, { refreshBackup: true });
+}
+
 export function reconcileStoredBreakouts(now = Date.now()) {
   const meetings = readMeetings();
   let changed = false;

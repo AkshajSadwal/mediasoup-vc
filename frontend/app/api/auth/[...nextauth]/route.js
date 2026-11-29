@@ -4,6 +4,24 @@ import CredentialsProvider from "next-auth/providers/credentials";
 
 const backendUrl = process.env.BACKEND_URL || "http://localhost:4000";
 
+function bridge(path, data, token) {
+  return fetch(backendUrl + "/api/auth/" + path, {
+    method: "POST", cache: "no-store", signal: AbortSignal.timeout(5000),
+    headers: { "Content-Type": "application/json", "x-auth-bridge-secret": process.env.AUTH_BRIDGE_SECRET || "",
+      ...(token ? { Authorization: "Bearer " + token } : {}) },
+    ...(data ? { body: JSON.stringify(data) } : {}),
+  });
+}
+
+function assignProfile(token, user) {
+  token.userId = user.id;
+  token.username = user.username;
+  token.provider = user.provider;
+  token.name = user.name || user.username;
+  token.displayName = user.displayName || token.name;
+  token.image = user.image || null;
+}
+
 const authOptions = {
   session: { strategy: "jwt", maxAge: 60 * 60 * 24 * 7 },
   jwt: { maxAge: 60 * 60 * 24 * 7 },
@@ -22,15 +40,8 @@ const authOptions = {
       },
       async authorize(credentials) {
         if (!credentials?.username || !credentials?.password) return null;
-        const response = await fetch(`${backendUrl}/api/auth/login`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            username: credentials.username,
-            password: credentials.password,
-          }),
-        });
-
+        if ((process.env.AUTH_BRIDGE_SECRET || "").length < 32) throw new Error("Authentication service unavailable.");
+        const response = await bridge("login", { username: credentials.username, password: credentials.password });
         if (!response.ok) return null;
         const data = await response.json();
         return { ...data.user, authToken: data.authToken };
@@ -39,69 +50,68 @@ const authOptions = {
   ],
   callbacks: {
     async jwt({ token, user, account, profile, trigger }) {
+      let renewed = false;
       if (user?.authToken) {
-        token.backendToken = user.authToken;
-        token.userId = user.user?.id || user.id;
-        token.username = user.user?.username || user.username;
-        token.name = user.user?.name || user.name || token.username;
-        token.displayName = user.user?.displayName || user.displayName || token.name;
-        token.image = user.user?.image || user.image || null;
+        token.backendSession = user.authToken;
+        assignProfile(token, user);
+        renewed = true;
       }
-
-      if (account?.provider === "google" && profile?.sub && !token.backendToken) {
-        const response = await fetch(`${backendUrl}/api/auth/google`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-auth-bridge-secret": process.env.AUTH_BRIDGE_SECRET || "",
-          },
-          body: JSON.stringify({
-            providerAccountId: profile.sub,
-            email: profile.email,
-            name: profile.name,
-            image: profile.picture,
-          }),
-        });
-
-        if (!response.ok) throw new Error("Could not create Google user.");
+      if (account?.provider === "google") {
+        if (!profile?.sub || profile.email_verified !== true) throw new Error("Google account verification is required.");
+        const response = await bridge("google", { providerAccountId: profile.sub, email: profile.email,
+          emailVerified: profile.email_verified, name: profile.name, image: profile.picture });
+        if (!response.ok) throw new Error("Could not complete Google sign-in.");
         const data = await response.json();
-        token.backendToken = data.authToken;
-        token.userId = data.user.id;
-        token.username = data.user.username;
-        token.name = data.user.name || data.user.username;
-        token.displayName = data.user.displayName || token.name;
-        token.image = data.user.image || null;
+        token.backendSession = data.authToken;
+        assignProfile(token, data.user);
+        renewed = true;
       }
-
-      if (trigger === "update" && token.backendToken) {
-        try {
-          const response = await fetch(`${backendUrl}/api/auth/me`, {
-            headers: { Authorization: `Bearer ${token.backendToken}` },
-            cache: "no-store",
-          });
-          if (response.ok) {
-            const { user: currentUser } = await response.json();
-            token.displayName = currentUser.displayName || currentUser.name || token.username;
-            token.image = currentUser.image || null;
-            token.username = currentUser.username || token.username;
-            token.name = currentUser.name || token.name;
+      const credential = token.backendSession || token.backendToken;
+      delete token.backendToken;
+      if (!credential) return token;
+      token.backendSession = credential;
+      const now = Math.floor(Date.now() / 1000);
+      try {
+        const response = await bridge("_exchange", null, credential);
+        if (response.status === 401) {
+          if (renewed) throw new Error("Session exchange failed.");
+          delete token.backendSession;
+          delete token.accessToken;
+          delete token.accessUntil;
+          delete token.userId;
+        } else if (response.ok) {
+          const data = await response.json();
+          token.backendSession = data.sessionToken || credential;
+          if (renewed || !token.accessToken || token.accessUntil < now + 120) {
+            token.accessToken = data.accessToken;
+            token.accessUntil = data.expiresAt;
           }
-        } catch (error) {
-          console.error("Could not refresh account profile:", error.message);
-        }
+          if (renewed || trigger === "update" || !token.provider) assignProfile(token, data.user);
+        } else if (renewed) throw new Error("Session exchange failed.");
+      } catch {
+        if (renewed) throw new Error("Authentication service unavailable.");
       }
       return token;
     },
-    async session({ session, token }) {
+    session({ session, token }) {
       if (session.user) {
         session.user.id = token.userId;
         session.user.username = token.username;
+        session.user.provider = token.provider;
         session.user.name = token.displayName || token.name || token.username;
-        session.user.displayName = token.displayName || token.name || token.username;
+        session.user.displayName = session.user.name;
         session.user.image = token.image || null;
       }
-      session.backendToken = token.backendToken;
+      if (token.accessUntil > Math.floor(Date.now() / 1000)) session.backendToken = token.accessToken;
       return session;
+    },
+  },
+  events: {
+    async signOut({ token }) {
+      const credential = token?.backendSession || token?.backendToken;
+      if (!credential) return;
+      const response = await bridge("_revoke", null, credential);
+      if (!response.ok) throw new Error("Could not revoke the backend session.");
     },
   },
   pages: { signIn: "/login" },

@@ -7,7 +7,7 @@ export default function Files({ files, live, people, userId, action }) {
   const state = files.state;
   const available = !state || ["cancelled", "done"].includes(state.phase);
   return <section className="meeting-tool">
-    <p>Files go to one recipient after they accept. If the sender leaves, ask them to offer the file again. Maximum 100 MB per file.</p>
+    <p>Files go to one recipient after they accept. If the sender leaves, ask them to offer the file again. Maximum 100 MB per file. Save and open files only from people you trust.</p>
     {available && (live.features.files ? <form className="meeting-group" onSubmit={(event) => {
       event.preventDefault(); files.send(file, recipient);
     }}>
@@ -20,7 +20,7 @@ export default function Files({ files, live, people, userId, action }) {
     </form> : <button disabled={live.requested.includes("files")} onClick={() => action("request", { feature: "files" })}>{live.requested.includes("files") ? "Access requested" : "Request file sharing access"}</button>)}
     {state && <div className="meeting-group">
       {state.file && <strong>{state.file.name} · {state.file.size.toLocaleString()} bytes</strong>}
-      {state.phase === "offer" && <p>{state.file.sender} is offering this file.</p>}
+      {state.phase === "offer" && <p>{state.file.sender} is offering this file. Reported file type: {state.file.type || "Unknown"}.</p>}
       {state.phase === "waiting" && <p>Waiting for the recipient to accept.</p>}
       {["sending", "receiving"].includes(state.phase) && <progress aria-label="File transfer progress" value={state.bytes} max={state.file.size} />}
       {state.phase === "done" && <p>Transfer complete.</p>}

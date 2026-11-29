@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 const keyFor = (roomId) => `rauma-issued-teams:${roomId}`;
 
@@ -16,14 +16,13 @@ export function rememberTeamLink(roomId, id, token, revision = 1) {
 }
 
 export default function TeamLinks({ roomId, configuration, issueTeam }) {
-  const [issued, setIssued] = useState({});
+  const [issued, setIssued] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(keyFor(roomId)) || "{}"); }
+    catch { return {}; }
+  });
   const [name, setName] = useState("");
   const [busy, setBusy] = useState("");
   const [feedback, setFeedback] = useState("");
-  useEffect(() => {
-    try { setIssued(JSON.parse(sessionStorage.getItem(keyFor(roomId)) || "{}")); }
-    catch { setIssued({}); }
-  }, [roomId]);
 
   const submit = async (input, id = "new") => {
     if (busy) return;

@@ -1,28 +1,25 @@
-FROM node:24.18.0 AS builder
+FROM node:24.18.0-bookworm-slim AS builder
 
 WORKDIR /app
-
-COPY package*.json ./
-
-RUN npm ci
-
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY . .
+ARG BACKEND_URL=http://backend:4000
+ARG NEXT_PUBLIC_BACKEND_URL=
+ARG NEXT_PUBLIC_SOCKET_URL=
+ENV BACKEND_URL=$BACKEND_URL \
+    NEXT_PUBLIC_BACKEND_URL=$NEXT_PUBLIC_BACKEND_URL \
+    NEXT_PUBLIC_SOCKET_URL=$NEXT_PUBLIC_SOCKET_URL \
+    NEXT_TELEMETRY_DISABLED=1
+RUN mkdir -p public && npm run build && npm prune --omit=dev --no-audit --no-fund --offline
 
-RUN npm run build
-
-
-FROM node:24.18.0 AS runner
-
+FROM node:24.18.0-bookworm-slim
 WORKDIR /app
-
-COPY --from=builder /app/package*.json ./
-
-COPY --from=builder /app/.next ./.next
-
-COPY --from=builder /app/public ./public
-
-RUN npm ci --omit=dev
-
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+COPY --from=builder --chown=node:node /app/package.json /app/next.config.mjs ./
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/.next ./.next
+COPY --from=builder --chown=node:node /app/public ./public
+USER node
 EXPOSE 3000
-
-CMD ["npm", "start"]
+CMD ["node", "node_modules/next/dist/bin/next", "start"]

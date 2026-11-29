@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Camera, X, UserRound, Save } from "lucide-react";
 import { useSession } from "next-auth/react";
+import DeleteAccount from "./DeleteAccount";
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || "";
 
@@ -80,7 +81,7 @@ export default function AccountSettingsModal({ session, onClose }) {
 
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#0f1b2d]/35 px-4 py-6 backdrop-blur-[5px]" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
-      <section role="dialog" aria-modal="true" aria-labelledby="account-settings-title" className="w-full max-w-lg rounded-[26px] border border-[#e1eaf5] bg-white p-6 shadow-[0_28px_90px_rgba(15,35,65,0.24)] sm:p-8">
+      <section role="dialog" aria-modal="true" aria-labelledby="account-settings-title" className="max-h-[calc(100dvh-3rem)] w-full max-w-lg overflow-y-auto rounded-[26px] border border-[#e1eaf5] bg-white p-6 shadow-[0_28px_90px_rgba(15,35,65,0.24)] sm:p-8">
         <div className="mb-6 flex items-start justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#176df3]">Your profile</p>
@@ -97,7 +98,7 @@ export default function AccountSettingsModal({ session, onClose }) {
             </div>
             <div>
               <p className="font-semibold text-[#172033]">Profile picture</p>
-              <p className="mt-1 text-xs text-[#718096]">PNG or JPG · Maximum 5 MB</p>
+              <p className="mt-1 text-xs text-[#718096]">PNG or JPG · Maximum 5 MB. Anyone with the image link can view it.</p>
               <div className="mt-3 flex gap-2">
                 <button type="button" onClick={() => fileRef.current?.click()} className="inline-flex items-center gap-2 rounded-xl border border-[#d7e3f2] bg-[#f7faff] px-3 py-2 text-sm font-semibold text-[#24518e] hover:bg-[#edf4ff]"><Camera size={15}/> Upload image</button>
                 {preview && <button type="button" onClick={() => { setPreview(""); setAvatarDataUrl(null); if (fileRef.current) fileRef.current.value = ""; }} className="rounded-xl px-3 py-2 text-sm font-medium text-[#64748b] hover:bg-[#f5f7fa]">Remove</button>}
@@ -119,6 +120,7 @@ export default function AccountSettingsModal({ session, onClose }) {
             <button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-xl bg-[#176df3] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_rgba(23,109,243,0.2)] hover:bg-[#0f63e8] disabled:opacity-60"><Save size={16}/>{saving ? "Saving..." : "Save changes"}</button>
           </div>
         </form>
+        {session?.user?.id && <DeleteAccount session={session} />}
       </section>
     </div>
   );

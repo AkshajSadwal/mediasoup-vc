@@ -138,6 +138,8 @@ Edit both files and replace the placeholders.
 
 ### Backend
 
+Use the explicit public origin in production. Configure trusted proxy IPs only after verifying the real ingress peers and direct paths. With `TRUSTED_PROXY_IPS` unset, Rauma uses the direct connection address.
+
 Important values:
 
 ```env
@@ -258,6 +260,21 @@ For local development, add the corresponding localhost origin and callback as se
 
 HTTPS secures the web UI, APIs, and Socket.IO transport. It does not guarantee media connectivity; test WebRTC from a device outside the VM's LAN.
 
+## Data backup and recovery
+
+1. Stop the backend writer. Capture both JSON files, their same-directory backups and `profile-pictures/` as a
+   protected snapshot. Limit access and apply a retention policy.
+2. Validate a copy on an isolated volume. Preserve the failed volume and restore both stores and their matching
+   avatars together. A rollback can restore deleted records or old credential state. Reconcile deletions and
+   rotate the backend signing secret before accepting traffic if restoring an older authentication state.
+3. If an unclean stop leaves `.rauma-writer.lock`, verify that every process with access to the volume is stopped
+   before removing the lock offline. A missing primary with an existing backup or malformed JSON requires
+   recovery from a verified copy. Rauma does not replace it with empty data.
+4. Start one writer and verify health, sign-in and meeting access. Each JSON replacement is atomic. The account
+   deletion process can span files and retries cleanup at startup and once a minute. Shared meeting data retains
+   opaque historical references. Offline backups and copies already distributed to participants follow their
+   own retention.
+
 ## Notes about the selected free VM
 
-The E2.1.Micro has 1 GB RAM and a 1/8 OCPU baseline. It is a very constrained target for Next.js, Node.js, and a MediaSoup worker together. Use external MongoDB Atlas and OCI Object Storage for persistence, avoid Kubernetes on this VM, and expect only low-volume testing. Even with managed data stores, the live media forwarding still consumes this VM's CPU and network bandwidth.
+The E2.1.Micro has 1 GB RAM and a 1/8 OCPU baseline. It is a very constrained target for Next.js, Node.js, and a MediaSoup worker together. Keep the current data directory on a protected, durable volume with one backend writer. Avoid Kubernetes on this VM and measure CPU, memory and network headroom with realistic media and caption load.

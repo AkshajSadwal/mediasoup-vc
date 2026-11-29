@@ -19,7 +19,7 @@ const mediaCodecs = [
   },
 ];
 
-export const initializeWorker = async () => {
+export const initializeWorker = async (onFailure) => {
   worker = await mediasoup.createWorker({
     rtcMinPort: Number(process.env.MEDIASOUP_RTC_MIN_PORT) || 2000,
     rtcMaxPort: Number(process.env.MEDIASOUP_RTC_MAX_PORT) || 2100,
@@ -27,9 +27,9 @@ export const initializeWorker = async () => {
 
   console.log(`worker pid ${worker.pid}`);
 
-  worker.on("died", () => {
-    console.error("mediasoup worker died");
-    setTimeout(() => process.exit(1), 2000);
+  worker.once("died", () => {
+    console.error("MediaSoup worker exited unexpectedly.");
+    onFailure?.();
   });
 
   return worker;

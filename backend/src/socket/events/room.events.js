@@ -33,6 +33,7 @@ function leaveRoom(peer) {
   const roomName = peer.roomName;
   if (!roomName) return;
   peer.ready = false;
+  peer.serverCaptionConsent = peer.browserCaptionConsent = peer.captionRequest = null;
   reconcileCaptions(peer.meeting, roomName);
   clearTimeout(peer.move?.timer);
   peer.move = null;

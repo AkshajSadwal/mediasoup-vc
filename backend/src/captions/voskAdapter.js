@@ -91,6 +91,7 @@ export class VoskAdapter {
     const child = this.child;
     this.child = null;
     clearTimeout(child.timer);
+    child.rejectReady(unavailable());
     child.kill();
   }
 }

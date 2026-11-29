@@ -2,7 +2,7 @@
 
 Rauma is a browser-based video conferencing application built with **WebRTC and MediaSoup SFU**. It combines real-time audio/video communication with meeting scheduling, public and private room access, participant moderation, and account profiles.
 
-> **Status:** Active development. Local development and container/Kubernetes configuration are included. A production deployment still requires durable external storage, HTTPS, public WebRTC network configuration, and deployment validation.
+> **Status:** Active development. Local development and container/Kubernetes configuration are included. Production requires HTTPS, a protected single-writer data volume, reachable WebRTC ports, and target validation.
 
 ## Features
 
@@ -13,6 +13,7 @@ Rauma is a browser-based video conferencing application built with **WebRTC and 
 - **Authentication:** Username/password sign-in and optional Google OAuth through NextAuth.
 - **Account profiles:** Editable display names and PNG/JPEG profile pictures.
 - **Meeting experience:** Participant list, chat, camera/microphone controls, meeting settings, waiting-room flow, and responsive interface.
+- **Collaboration:** Whiteboards, polls, accepted file offers, opt-in captions, local recording, backgrounds, and timed breakouts. [Meeting behavior and limitations](docs/live-meeting.md)
 - **Deployment assets:** Dockerfiles, Nginx reverse-proxy configuration, and Kubernetes manifests.
 
 ## Architecture
@@ -106,7 +107,7 @@ Set the values in `backend/.env`:
 | `PORT` | Backend HTTP and Socket.IO port; defaults to `4000` |
 | `FRONTEND_URL` | Browser-facing frontend origin allowed by CORS |
 | `AUTH_SECRET` | Random backend token-signing secret; at least 32 characters |
-| `AUTH_BRIDGE_SECRET` | Shared secret for the NextAuth-to-backend Google account bridge |
+| `AUTH_BRIDGE_SECRET` | Shared server-only secret for NextAuth sign-in, renewal and revocation, at least 32 characters |
 | `MEDIASOUP_LISTEN_IP` | Local interface on which MediaSoup listens |
 | `MEDIASOUP_ANNOUNCED_IP` | Reachable public/LAN IP advertised to remote WebRTC clients |
 | `MEDIASOUP_RTC_MIN_PORT` | First port in the MediaSoup RTC range |
@@ -172,45 +173,29 @@ A successful page load does not prove WebRTC connectivity. For remote devices, t
 
 ## Docker and Kubernetes
 
-The repository includes:
+Build the versioned images from the repository root:
 
-- `frontend/Dockerfile` for the Next.js application.
-- `nginx/Dockerfile` and `nginx/nginx.conf` for reverse proxying.
-- `k8s/` manifests for backend, frontend, and Nginx workloads/services.
+```sh
+docker build -t mediasoup-backend:0.1.0-remediation.1 backend
+docker build -t mediasoup-frontend:0.1.0-remediation.1 --build-arg BACKEND_URL=http://backend:4000 frontend
+docker build -t mediasoup-nginx:0.1.0-remediation.1 nginx
+```
 
-The manifests are a starting point, not a production-ready cluster configuration. Before deploying, review container images and pull policies, secrets, persistent volumes, public URLs, TLS, MediaSoup's announced IP, UDP/TCP RTC port exposure, health checks, and storage.
+These tags match the local Kubernetes examples. Treat release tags as immutable and pin reviewed deployment images
+by digest. The frontend build embeds its public client variables and HTTP rewrite target. The backend image includes
+a Python environment for optional ASR. Mount the English model read-only and set `CAPTIONS_MODEL_PATH`.
+[Caption setup and resource requirements](docs/live-meeting.md#optional-english-asr)
 
-A few repository-specific items need attention before a container deployment:
+Before using the templates, verify TLS, allowed origins, secret references, the persistent volume and owner, and
+the browser-reachable announced IP and UDP/TCP RTC range. Keep public HTTP ingress at the reverse proxy.
+The shared Oracle VM uses a separate host deployment runbook.
 
-- The backend deployment expects a `mediasoup-backend:latest` image, but the repository currently has no `backend/Dockerfile`.
-- The frontend Dockerfile copies `/app/public`; the repository currently has no `frontend/public/` directory. Add the directory or adjust the Dockerfile if the build fails at that step.
-- `k8s/backend-deployment.yaml` uses a placeholder for `MEDIASOUP_ANNOUNCED_IP`; set it to an address reachable by meeting clients before deployment. Update the frontend/backend public origin variables from localhost before production.
-- The manifests use local image pull policies and a NodePort intended for a local cluster workflow; they need adapting for the target VM and image registry.
+## Persistence
 
-**Small-VM note:** Do not deploy a Kubernetes control plane on a 1 GB VM. For the Oracle `VM.Standard.E2.1.Micro` shape, use a lightweight single-machine deployment (for example, systemd or carefully limited Docker Compose). MediaSoup's CPU and network requirements also limit the number of simultaneous participants this VM can support.
-
-## Persistence: current implementation and production target
-
-### Current repository behavior
-
-- User records are stored in `data/users.json`.
-- Meeting metadata is stored in `data/meetings.json`.
-- Profile pictures are written to `data/profile-pictures/`.
-- Live room, peer, transport, and media state is held in the backend process.
-
-This file-based persistence is useful during development, but it is **not appropriate for concurrent production writes or multiple backend replicas**. Local image files also tie uploads to the VM's disk and backup lifecycle.
-
-### Recommended production storage
-
-Keep relational records and binary files separate:
-
-| Data | Recommended service | What to store |
-|---|---|---|
-| Users, meeting metadata, join requests, moderator assignments | MongoDB Atlas | Documents, IDs, roles, timestamps, object keys |
-| Profile images and future uploaded assets | Oracle Cloud Object Storage | Image objects; store only the object key and metadata in MongoDB |
-| Active MediaSoup room/peer state | MediaSoup process (initially one backend/SFU instance) | Ephemeral live state; do not try to store RTP media in MongoDB |
-
-The application must be migrated from JSON files to MongoDB Atlas and from local image writes to the OCI Object Storage SDK before this external-storage architecture is in use.
+Rauma uses JSON accounts and meeting metadata plus local profile images under `data/` (`/data` in the backend image).
+Use one backend process on a private durable volume. The server locks the data directory, atomically replaces each
+JSON file and keeps a last-known-good copy. Invalid files fail closed. Live media and collaboration remain in memory.
+[Backup and recovery](deploy/oracle/README.md#data-backup-and-recovery)
 
 ## Oracle Cloud deployment guidance
 
@@ -221,21 +206,24 @@ For the specified `VM.Standard.E2.1.Micro`:
 
 - This is a resource-constrained VM profile. Verify the region-specific RAM, CPU and networking quotas with Oracle before deployment.
 - Run only the application processes needed: Nginx, Next.js, Express/Socket.IO, and one MediaSoup worker.
-- Use MongoDB Atlas and OCI Object Storage so database files and profile images do not consume the VM's local disk.
 - Expose web traffic through TCP 80/443 and expose only the configured MediaSoup RTC UDP/TCP range. Do not expose the backend API port directly to the public internet.
 - Configure `MEDIASOUP_ANNOUNCED_IP` to the VM's public IP and validate ICE connectivity from an external network.
 - Use HTTPS, backups, logs, monitoring, secret management, and a restart policy.
 
 This VM is suitable for a constrained demo or low-volume experiment, not a high-concurrency video-conferencing deployment. A MediaSoup SFU forwards media for participants, so network egress and CPU load grow with the number of streams and viewers. If considering an ARM-based alternative, verify the current Oracle quotas and validate native dependency compatibility before choosing the deployment architecture.
 
-Free-tier limits, availability, and terms can change. The planned MongoDB Atlas Free tier has a small storage allowance and throughput/data-transfer caps; it should be treated as a development/demo database, not assumed to support production workloads. Check current provider limits before relying on a free plan. See [`deploy/oracle/DATA_STORAGE_PLAN.md`](deploy/oracle/DATA_STORAGE_PLAN.md) for the proposed collections, OCI Object Storage model, connectivity, and migration sequence.
-
 ## Security and privacy
 
 The backend enforces signed authentication tokens, meeting admission decisions and room-scoped media ownership. A private meeting's detailed metadata is withheld from accounts that have not been admitted, although meeting existence and access-request status can still be checked by a user who has its link. Profile images are public to anyone who has their URL; old local images are deleted when replaced or removed.
 
-The included WebRTC SFU necessarily receives and forwards media, so this implementation does not provide application-level end-to-end encryption. Browser speech recognition can involve a third-party provider, and server captions can process a speaker's audio for another participant who opts into captions. Recording runs in the participant's browser, but the app cannot prevent independent capture.
+NextAuth keeps the long-lived backend session credential in its encrypted HTTP-only cookie. The browser receives a
+five-minute API/socket credential. Sign-out attempts to revoke that session immediately. Existing tokens are honored
+through their recorded expiry unless revoked. Google sign-in uses the verified provider subject. An email match
+cannot transfer account ownership. Account deletion requires a password or verified Google reauthentication.
 
+WebRTC encrypts transport to the SFU, where the operator can access media. Server captions require each speaker's
+consent. The separate browser caption option can involve the browser’s speech provider. People in a meeting can
+capture media independently of Rauma. [Media privacy and controls](docs/live-meeting.md)
 
 ## License
 

@@ -31,4 +31,5 @@ data/meetings.json
 /data/*.bak
 /data/*.backup
 /data/*.tmp
+/data/.rauma-writer.lock
 /data/profile-pictures/

@@ -1,6 +1,6 @@
 # Rauma persistence plan: MongoDB Atlas + OCI Object Storage
 
-This is the target design for the next implementation phase. The current code still uses JSON files and local profile-image files; this document does not claim that the migration has been completed.
+This is an optional future architecture proposal. The current system uses a durable local volume with one JSON writer. [Current backup and recovery runbook](README.md#data-backup-and-recovery)
 
 ## Service choices
 

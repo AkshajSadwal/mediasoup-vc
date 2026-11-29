@@ -96,7 +96,7 @@ export function publicPoll(poll, peer) {
     submitted: ballots.has(peer.userId) };
   if (live || closed) {
     result.totals = options.map((_, index) => [...ballots.values()].filter((choices) => choices.includes(index)).length);
-    if (!anonymous) result.voters = [...ballots].map(([userId, choices]) => ({ name: peer.meeting.members.get(userId)?.name, choices }));
+    if (!anonymous) result.voters = [...ballots].map(([userId, choices]) => ({ name: peer.meeting.members.get(userId)?.name || "Deleted account", choices }));
   }
   return result;
 }

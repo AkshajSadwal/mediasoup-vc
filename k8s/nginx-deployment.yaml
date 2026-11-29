@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: nginx
-          image: mediasoup-nginx:latest
+          image: mediasoup-nginx:0.1.0-remediation.1
           imagePullPolicy: Never
 
           ports:

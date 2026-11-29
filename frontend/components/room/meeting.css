@@ -229,7 +229,7 @@
 .meeting-toolbar .meeting-control-off { background: #623340 !important; color: #ffc9cf !important; border-color: #92515e !important; }
 .meeting-device-group, .meeting-hand-group { gap: 2px; padding: 3px; border: 1px solid #33425c; border-radius: 16px; background: #1b2941; }
 .meeting-device-group > button, .meeting-hand-group > button { border: 0; background: #263651; }
-.meeting-device-group > .meeting-control-chevron, .meeting-hand-group > .meeting-control-chevron { min-width: 28px; width: 28px; padding: 0; border-radius: 10px; }
+.meeting-device-group > .meeting-control-chevron, .meeting-hand-group > .meeting-control-chevron { min-width: 44px; width: 44px; padding: 0; border-radius: 10px; }
 .meeting-toolbar-divider { width: 1px; height: 31px; background: #33445e; margin: 0 2px; }
 .meeting-toolbar > .meeting-leave { border-color: #cf4e5f; background: #dc4d63; color: white; }
 .meeting-toolbar > .meeting-leave:hover { background: #bf354e; }
@@ -281,8 +281,7 @@
   .meeting-paging { display: flex; gap: 10px; }
   .meeting-footer { padding: 10px 8px max(12px, env(safe-area-inset-bottom)); }
   .meeting-toolbar { gap: 5px; }
-  .meeting-toolbar > button, .meeting-device-group > button, .meeting-hand-group > button { min-width: 40px; min-height: 43px; padding: 0 10px; }
-  .meeting-device-group > .meeting-control-chevron, .meeting-hand-group > .meeting-control-chevron { min-width: 23px; width: 23px; }
+  .meeting-toolbar > button, .meeting-device-group > button, .meeting-hand-group > button { min-width: 44px; min-height: 44px; padding: 0 10px; }
   .meeting-toolbar-divider { margin: 0; }
   .meeting-thumbnails { height: min(18dvh, 118px); }
 }
@@ -296,18 +295,15 @@
   .meeting-tile-caption { bottom: 6px; left: 6px; max-width: calc(100% - 12px); padding: 5px 7px; font-size: 10px; }
   .meeting-tile-actions { top: 4px; right: 4px; opacity: 1; }
   .meeting-tile-actions button { min-height: 32px; min-width: 32px; border-radius: 8px; }
-  .meeting-toolbar { flex-wrap: nowrap; width: 100%; gap: 4px; justify-content: space-between; }
+  .meeting-toolbar { flex-wrap: wrap; margin-inline: auto; gap: 4px; }
   .meeting-footer { padding-inline: 4px; }
-  .meeting-toolbar > button, .meeting-device-group > button, .meeting-hand-group > button { min-width: 37px; min-height: 42px; padding: 0 7px; }
+  .meeting-toolbar > button, .meeting-device-group > button, .meeting-hand-group > button { min-width: 44px; min-height: 44px; padding: 0 7px; }
   .meeting-device-group, .meeting-hand-group { gap: 0; padding: 2px; }
-  .meeting-device-group > .meeting-control-chevron, .meeting-hand-group > .meeting-control-chevron { min-width: 19px; width: 19px; }
   .meeting-toolbar-divider { display: none; }
-  .meeting-toolbar > .meeting-desktop-share { display: flex; }
   .meeting-footer svg { width: 17px; height: 17px; }
   .meeting-menu { left: 50%; width: min(320px, calc(100vw - 20px)); }
 }
-@media (max-width: 760px) { .meeting-footer .meeting-desktop-share { display: flex; } }
-@media (max-width: 360px) { .meeting-footer .meeting-desktop-share { display: none; } }
+@media (max-width: 760px) { .meeting-footer .meeting-desktop-share { display: none; } }
 @media (hover: none) { .meeting-tile-actions { opacity: 1; } }
 
 /* Camera and participant cards (16:9 landscape, 9:16 portrait)

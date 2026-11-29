@@ -2,22 +2,24 @@ import express from "express";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { fileURLToPath } from "url";
-import { requireAuth } from "./authMiddleware.js";
+import { deleteAccount, issueDeletionProof } from "../auth/accountDeletion.js";
+import { profilePictures } from "../persistence.js";
+import { readBearerToken, requireAuth } from "./authMiddleware.js";
 import { accountRateLimit } from "./rateLimit.js";
 import { safeImageDimensions } from "./imageDimensions.js";
 import { getUserById, updateUserProfile } from "../auth/authStore.js";
 import {
+  AuthError,
   assertAuthConfiguration,
   createPasswordUser,
   verifyPasswordUser,
   upsertGoogleUser,
   createAuthToken,
+  exchangeAuthToken,
+  revokeAuthToken,
 } from "../auth/authStore.js";
 
 const router = express.Router();
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const profileDir = path.resolve(__dirname, "../../../data/profile-pictures");
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
 router.get("/me", requireAuth, (req, res) => {
@@ -29,6 +31,7 @@ router.get("/me", requireAuth, (req, res) => {
 router.patch("/profile", requireAuth, accountRateLimit({ max: 30 }), (req, res) => {
   let newAvatarPath = null;
   try {
+    const profileDir = profilePictures();
     const { displayName, avatarDataUrl, removeAvatar } = req.body || {};
     if (displayName !== undefined && (typeof displayName !== "string" ||
         !displayName.trim() || displayName.trim().length > 40 || /[\x00-\x1f\x7f]/.test(displayName))) {
@@ -81,102 +84,123 @@ router.patch("/profile", requireAuth, accountRateLimit({ max: 30 }), (req, res) 
   }
 });
 
-// Basic per-process abuse control. Use a shared store (e.g. Redis) behind
-// multiple replicas in production.
-const authAttempts = new Map();
-const authRateLimit = (req, res, next) => {
+function hasBridge(req) {
+  const expected = process.env.AUTH_BRIDGE_SECRET;
+  const provided = req.headers["x-auth-bridge-secret"];
+  return typeof expected === "string" && expected.length >= 32 && typeof provided === "string" &&
+    Buffer.byteLength(provided) === Buffer.byteLength(expected) &&
+    crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
+}
+
+const attempts = new Map();
+const span = 15 * 60_000;
+function withinAuthLimit(key, max, now) {
+  if (!attempts.has(key) && attempts.size >= 5000) {
+    for (const [id, entry] of attempts) if (entry.until <= now) attempts.delete(id);
+    if (attempts.size >= 5000) return false;
+  }
+  let entry = attempts.get(key);
+  if (!entry || entry.until <= now) {
+    entry = { until: now + span, count: 0 };
+    attempts.set(key, entry);
+  }
+  return ++entry.count <= max;
+}
+
+function authRateLimit(req, res, next) {
   const now = Date.now();
   const remote = req.ip || req.socket.remoteAddress || "unknown";
-  // NextAuth forwards credential logins from its server. Limiting only by the
-  // backend connection IP would lock all users out after 30 shared attempts.
-  const subject = req.path === "/login" ? String(req.body?.username || "").trim().toLowerCase().slice(0, 128) :
-    req.path === "/google" ? String(req.body?.providerAccountId || "").slice(0, 128) : "";
-  const key = `${req.path}:${remote}:${subject ? crypto.createHash("sha256").update(subject).digest("hex") : ""}`;
-  const windowMs = 15 * 60 * 1000;
-  const limit = 30;
-  const current = authAttempts.get(key);
-  // Prevent a flood of distinct source addresses from growing the limiter indefinitely.
-  if (!current && authAttempts.size >= 5000) {
-    for (const [address, entry] of authAttempts) {
-      if (now - entry.startedAt >= windowMs) authAttempts.delete(address);
-    }
-    if (authAttempts.size >= 5000) return res.status(429).json({ error: "Authentication is temporarily busy." });
-  }
-  if (!current || now - current.startedAt >= windowMs) {
-    authAttempts.set(key, { startedAt: now, count: 1 });
-    return next();
-  }
-  current.count += 1;
-  if (current.count > limit) {
-    res.set("Retry-After", String(Math.ceil((windowMs - (now - current.startedAt)) / 1000)));
-    return res.status(429).json({ error: "Too many authentication attempts. Try again later." });
-  }
+  const bridge = hasBridge(req);
+  const surface = req.path + ":" + (bridge ? "bridge" : "public");
+  const raw = req.path === "/google" ? req.body?.providerAccountId : req.body?.username;
+  const subject = typeof raw === "string" ? raw.trim().toLowerCase().slice(0, 128) : "";
+  const account = crypto.createHash("sha256").update(subject).digest("hex");
+  // Use only the verified peer/edge address. Keep the account bucket per trusted path
+  // so activity on a direct path cannot lock out the same name through the bridge.
+  const ipAllowed = withinAuthLimit(surface + ":ip:" + remote, bridge ? 300 : 80, now);
+  const accountAllowed = !subject || withinAuthLimit(surface + ":account:" + account + ":" + remote, 24, now);
+  if (ipAllowed && accountAllowed) return next();
+  res.set("Retry-After", "900").status(429).json({ error: "Too many authentication attempts. Try again later." });
+}
+
+function bridgeOnly(req, res, next) {
+  if (!hasBridge(req)) return res.status(401).json({ error: "Authentication required." });
   next();
-};
+}
 
+function authFailure(res, error, operation) {
+  if (error instanceof AuthError) return res.status(error.status).json({ error: error.message });
+  console.error("Authentication operation failed:", operation);
+  res.status(503).json({ error: "Authentication is temporarily unavailable." });
+}
 
-const requireAuthConfiguration = (res) => {
+router.post("/signup", authRateLimit, async (req, res) => {
   try {
     assertAuthConfiguration();
-    return true;
-  } catch (error) {
-    console.error("AUTH CONFIGURATION ERROR:", error.message);
-    res.status(500).json({
-      error: "Authentication service is not configured correctly on the server.",
-    });
-    return false;
-  }
-};
-
-router.post("/signup", authRateLimit, (req, res) => {
-  if (!requireAuthConfiguration(res)) return;
-
-  try {
-    // Validate auth configuration before writing the user so a broken secret
-    // can never leave a partially-created account behind.
-    const user = createPasswordUser(req.body || {});
+    const user = await createPasswordUser(req.body || {});
     res.status(201).json({ user });
   } catch (error) {
-    console.error("SIGNUP ERROR:", error);
-    res.status(400).json({ error: error.message || "Could not create account." });
+    authFailure(res, error, "signup");
   }
 });
 
-router.post("/login", authRateLimit, (req, res) => {
-  if (!requireAuthConfiguration(res)) return;
-
+router.post("/login", authRateLimit, async (req, res) => {
   try {
-    const user = verifyPasswordUser(req.body || {});
+    assertAuthConfiguration();
+    const user = await verifyPasswordUser(req.body || {});
     if (!user) return res.status(401).json({ error: "Invalid username or password." });
-    res.json({ user, authToken: createAuthToken(user) });
+    res.set("Cache-Control", "no-store").json({ user, authToken: createAuthToken(user, hasBridge(req) ? "session" : "access") });
   } catch (error) {
-    console.error("LOGIN ERROR:", error);
-    res.status(400).json({ error: "Could not sign in." });
+    authFailure(res, error, "password sign-in");
   }
 });
 
-router.post("/google", authRateLimit, (req, res) => {
-  if (!requireAuthConfiguration(res)) return;
-
+router.post("/google", bridgeOnly, authRateLimit, (req, res) => {
   try {
-    const bridgeSecret = process.env.AUTH_BRIDGE_SECRET;
-    const providedSecret = req.headers["x-auth-bridge-secret"];
-    const secretMatches = typeof bridgeSecret === "string" && bridgeSecret.length >= 32 &&
-      typeof providedSecret === "string" && Buffer.byteLength(providedSecret) === Buffer.byteLength(bridgeSecret) &&
-      crypto.timingSafeEqual(Buffer.from(providedSecret), Buffer.from(bridgeSecret));
-    if (!secretMatches) return res.status(401).json({ error: "Unauthorized auth bridge request." });
-    const { providerAccountId, email, name, image } = req.body || {};
+    assertAuthConfiguration();
+    const { providerAccountId, email, emailVerified, name, image } = req.body || {};
     if (typeof providerAccountId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(providerAccountId) ||
-        (email != null && (typeof email !== "string" || email.length > 320)) ||
+        typeof email !== "string" || !email || email.length > 320 ||
         (name != null && (typeof name !== "string" || name.length > 120)) ||
         (image != null && (typeof image !== "string" || image.length > 2048 || !/^https:\/\//.test(image)))) {
       return res.status(400).json({ error: "Invalid Google profile data." });
     }
-    const user = upsertGoogleUser({ providerAccountId, email, name, image });
-    res.json({ user, authToken: createAuthToken(user) });
+    const user = upsertGoogleUser({ providerAccountId, email, emailVerified, name, image });
+    res.set("Cache-Control", "no-store").json({ user, authToken: createAuthToken(user, "session", "google") });
   } catch (error) {
-    console.error("GOOGLE AUTH ERROR:", error);
-    res.status(400).json({ error: "Could not complete Google sign-in." });
+    authFailure(res, error, "Google sign-in");
+  }
+});
+
+router.post("/_exchange", bridgeOnly, (req, res) => {
+  const session = exchangeAuthToken(readBearerToken(req));
+  if (!session) return res.status(401).json({ error: "Authentication required." });
+  res.set("Cache-Control", "no-store").json(session);
+});
+
+router.post("/_revoke", bridgeOnly, (req, res) => {
+  try {
+    revokeAuthToken(readBearerToken(req));
+    res.status(204).end();
+  } catch (error) {
+    authFailure(res, error, "session revocation");
+  }
+});
+
+router.post("/deletion-proof", requireAuth, accountRateLimit({ max: 6 }), (req, res) => {
+  try {
+    res.set("Cache-Control", "no-store").json({ challenge: issueDeletionProof(req.auth) });
+  } catch (error) {
+    authFailure(res, error, "deletion proof");
+  }
+});
+
+router.post("/account-deletion", requireAuth, accountRateLimit({ max: 6 }), async (req, res) => {
+  try {
+    const complete = await deleteAccount(req.auth, req.body);
+    res.set("Cache-Control", "no-store").status(complete ? 200 : 202).json({ complete });
+  } catch (error) {
+    authFailure(res, error, "account deletion");
   }
 });
 

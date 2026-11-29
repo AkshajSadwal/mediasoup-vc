@@ -18,10 +18,12 @@ spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       terminationGracePeriodSeconds: 20
+      securityContext:
+        fsGroup: 1000
 
       containers:
         - name: backend
-          image: mediasoup-backend:latest
+          image: mediasoup-backend:0.1.0-remediation.1
           imagePullPolicy: Never
 
           ports:

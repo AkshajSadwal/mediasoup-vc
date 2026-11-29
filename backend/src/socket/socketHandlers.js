@@ -7,11 +7,12 @@ import { adminSetAudioMuted, adminRemoveParticipant } from "./events/admin.event
 import { rate } from "../live/state.js";
 import { rateAccount } from "../live/accountRate.js";
 
-import { subscribeCaptions, subscribeBrowserCaptions, publishBrowserCaption } from "../live/captions.js";
+import { setCaptionConsent, subscribeCaptions, subscribeBrowserCaptions, publishBrowserCaption } from "../live/captions.js";
 import { fileSignal } from "../live/files.js";
 
 export default function registerSocketHandlers(socket) {
   const events = {
+    "caption-consent": (s, data, cb) => { setCaptionConsent(mountedPeer(s, data), data); cb({ ok: true }); },
     "caption-subscribe": async (s, data, cb) => { await subscribeCaptions(mountedPeer(s, data), data); cb({ ok: true }); },
     "browser-caption-subscribe": (s, data, cb) => { subscribeBrowserCaptions(mountedPeer(s, data), data); cb({ ok: true }); },
     "browser-caption-publish": (s, data, cb) => { publishBrowserCaption(mountedPeer(s, data), data); cb({ ok: true }); },

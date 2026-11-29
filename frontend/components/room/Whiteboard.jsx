@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+
+const emptyBoard = [];
 import {
   ArrowUpRight, Check, Circle, Download, Eraser, Hand, Highlighter,
   Maximize2, Minus, Pencil, Presentation, Redo2, Square, StickyNote,
@@ -141,7 +143,12 @@ export default function Whiteboard({ live, userId, action, close }) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const canEdit = Boolean(live.features.whiteboard);
-  const operations = live.board || [];
+  const [editPermission, setEditPermission] = useState(canEdit);
+  if (editPermission !== canEdit) {
+    setEditPermission(canEdit);
+    if (!canEdit) setSelected(null);
+  }
+  const operations = live.board || emptyBoard;
   const own = operations.filter((op) => op.userId === userId);
   const undo = own.findLast((op) => !op.undone);
   const redo = own.find((op) => op.undone);
@@ -185,7 +192,7 @@ export default function Whiteboard({ live, userId, action, close }) {
 
   useEffect(() => { draw(); }, [draw]);
   useEffect(() => {
-    if (!canEdit) { gesture.current = null; setSelected(null); }
+    if (!canEdit) gesture.current = null;
   }, [canEdit]);
 
   const toPoint = (event) => {
@@ -287,7 +294,7 @@ export default function Whiteboard({ live, userId, action, close }) {
         {canEdit && <button type="button" disabled={!undo} aria-label="Undo" title="Undo" onClick={() => void action("board-undo", { id: undo.id })}><Undo2 size={17} /><span className="meeting-board-desktop-label">Undo</span></button>}
         {canEdit && <button type="button" disabled={!redo} aria-label="Redo" title="Redo" onClick={() => void action("board-redo", { id: redo.id })}><Redo2 size={17} /><span className="meeting-board-desktop-label">Redo</span></button>}
         <button type="button" onClick={save} title="Download board as PNG"><Download size={16} /><span className="meeting-board-desktop-label">Export</span></button>
-        {canEdit && <button type="button" className={live.boardPresented ? "meeting-board-present is-presenting" : "meeting-board-present"} onClick={() => void action("present-board", { active: !live.boardPresented })}><Presentation size={16} /><span className="meeting-board-desktop-label">{live.boardPresented ? "Stop presenting" : "Present"}</span></button>}
+        {canEdit && <button type="button" aria-label={live.boardPresented ? "Stop presenting board" : "Present board"} className={live.boardPresented ? "meeting-board-present is-presenting" : "meeting-board-present"} onClick={() => void action("present-board", { active: !live.boardPresented })}><Presentation size={16} /><span className="meeting-board-desktop-label">{live.boardPresented ? "Stop presenting" : "Present"}</span></button>}
         <button type="button" className="meeting-board-close" aria-label="Close whiteboard" title="Close whiteboard" onClick={close}><X size={18} /></button>
       </div>
     </header>

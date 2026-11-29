@@ -94,7 +94,7 @@ export default function DeviceSettings({ kind, call, output, userId, notify, onE
   const [quality, setQuality] = useState(() => mediaPreferences(userId).quality || "balanced");
   const activeMenu = useRef(false);
   const meetingCameraOn = useRef(call.videoEnabled);
-  meetingCameraOn.current = call.videoEnabled;
+  useEffect(() => { meetingCameraOn.current = call.videoEnabled; }, [call.videoEnabled]);
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -122,9 +122,10 @@ export default function DeviceSettings({ kind, call, output, userId, notify, onE
     return () => { activeMenu.current = false; };
   }, []);
   useEffect(() => () => { preview?.getTracks().forEach((track) => track.stop()); }, [preview]);
+  const previewAllowed = canUse && (kind !== "video" || !call.videoEnabled);
   useEffect(() => {
-    if (!canUse || (kind === "video" && call.videoEnabled)) setPreview(null);
-  }, [canUse, kind, call.videoEnabled]);
+    if (!previewAllowed) preview?.getTracks().forEach((track) => track.stop());
+  }, [previewAllowed, preview]);
 
   const select = async (id, nextQuality) => {
     // A preview is a separate acquisition and must not outlive the test.
@@ -143,7 +144,7 @@ export default function DeviceSettings({ kind, call, output, userId, notify, onE
   const speakers = devices.filter((device) => device.kind === "audiooutput" && device.deviceId && device.deviceId !== "default");
   const liveInput = kind === "audio" ? (call.audioEnabled ? call.mic : null) : (call.videoEnabled ? call.camera : null);
   const qualitySupported = navigator.mediaDevices?.getSupportedConstraints?.().height;
-  const previewStream = preview?.getTracks().some((track) => track.readyState === "live") ? preview : null;
+  const previewStream = previewAllowed && preview?.getTracks().some((track) => track.readyState === "live") ? preview : null;
   return <div className="meeting-device-settings">
     <label>{kind === "audio" ? "Microphone input" : "Camera"}
       <select aria-label={kind === "audio" ? "Microphone input" : "Camera"} value={inputs.some(({ deviceId }) => deviceId === selected) ? selected : ""} disabled={busy || !canUse}
