@@ -15,14 +15,23 @@ import { initializeWorker } from "../backend/src/mediasoup/workers/workerManager
 import { createConfiguredMeeting } from "../backend/src/meetings/meetingStore.js";
 import { publicConfiguration } from "../backend/src/meetings/configuration.js";
 import { getProducers } from "../backend/src/mediasoup/producers/producerManager.js";
+import { getTransports } from "../backend/src/mediasoup/transports/transportManager.js";
 
-const testData = mkdtempSync(join(tmpdir(), "rauma-test-"));
-process.env.RAUMA_MEETINGS_FILE = join(testData, "meetings.json");
 const require = createRequire(import.meta.url);
 const { chromium, firefox, webkit } = require(process.env.RAUMA_PLAYWRIGHT || "playwright");
 const fixture = process.env.RAUMA_SPEECH_FIXTURE ? await readFile(process.env.RAUMA_SPEECH_FIXTURE) : null;
 const fullSize = process.env.RAUMA_FULL_FILE === "1" ? 100_000_000 : 350_000;
-const clientCount = Math.min(10, Math.max(2, Number(process.env.RAUMA_BROWSER_CLIENTS) || 2));
+const firefoxRole = process.env.RAUMA_FIREFOX_MEETING;
+if (firefoxRole && !["1", "viewer", "host"].includes(firefoxRole)) {
+  throw new Error("RAUMA_FIREFOX_MEETING must be viewer or host.");
+}
+if (firefoxRole && (!process.env.MEDIASOUP_LISTEN_IP || !process.env.MEDIASOUP_ANNOUNCED_IP)) {
+  throw new Error("Set MEDIASOUP_LISTEN_IP and MEDIASOUP_ANNOUNCED_IP to a reachable isolated ICE address for Firefox.");
+}
+const testData = mkdtempSync(join(tmpdir(), "rauma-test-"));
+process.env.RAUMA_MEETINGS_FILE = join(testData, "meetings.json");
+const mediaOnly = !!firefoxRole || process.env.RAUMA_MEDIA_ONLY === "1";
+const clientCount = mediaOnly ? 2 : Math.min(10, Math.max(2, Number(process.env.RAUMA_BROWSER_CLIENTS) || 2));
 const wait = async (condition, time = 10000) => {
   const deadline = performance.now() + time;
   while (!await condition()) {
@@ -81,27 +90,25 @@ try {
     channel: process.env.RAUMA_CHROMIUM_CHANNEL || "msedge",
     args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"],
   });
-  if (process.env.RAUMA_FIREFOX_MEETING === "1") {
-    // The SFU deliberately advertises loopback in this isolated harness.
-    mixedBrowser = await firefox.launch({ firefoxUserPrefs: { "media.peerconnection.ice.loopback": true } });
-  }
+  if (firefoxRole) mixedBrowser = await firefox.launch();
+  const firefoxIndex = firefoxRole === "host" ? 0 : 1;
   const diagnostics = [];
   async function open(index) {
     const user = "Browser " + index;
-    const ctx = await (index === 1 && mixedBrowser ? mixedBrowser : browser).newContext({ viewport: { width: 1366, height: 768 }, acceptDownloads: true });
+    const engine = index === firefoxIndex && mixedBrowser ? mixedBrowser : browser;
+    const ctx = await engine.newContext({ viewport: { width: 1366, height: 768 }, acceptDownloads: true });
     await ctx.route("**/api/auth/session", (route) => route.fulfill({ json: { user: { id: user, name: user },
       backendToken: user, expires: "2100-01-01T00:00:00.000Z" } }));
     const page = await ctx.newPage();
     page.on("pageerror", (error) => diagnostics.push(user + " " + error.message));
     page.on("console", (message) => { if (message.type() === "warning" || message.type() === "error") diagnostics.push(user + " " + message.text()); });
-    await page.addInitScript(({ backend, speaker, index }) => {
-      const PeerConnection = window.RTCPeerConnection;
+    await page.addInitScript(({ backend, speaker, index, mediaOnly }) => {
+      const connection = RTCPeerConnection.prototype;
+      const setRemoteDescription = connection.setRemoteDescription;
       window.qaPeerConnections = [];
-      window.RTCPeerConnection = class extends PeerConnection {
-        constructor(...args) {
-          super(...args);
-          window.qaPeerConnections.push(this);
-        }
+      connection.setRemoteDescription = function (...args) {
+        if (!window.qaPeerConnections.includes(this)) window.qaPeerConnections.push(this);
+        return setRemoteDescription.apply(this, args);
       };
       const media = navigator.mediaDevices;
       window.qaDeviceTracks = [];
@@ -141,7 +148,14 @@ try {
           const audio = new AudioContext();
           await audio.resume();
           const output = audio.createMediaStreamDestination();
-          if (speaker) {
+          if (mediaOnly) {
+            const oscillator = audio.createOscillator();
+            const gain = audio.createGain();
+            gain.gain.value = 0.08;
+            oscillator.frequency.value = 440 + index * 110;
+            oscillator.connect(gain).connect(output);
+            oscillator.start();
+          } else if (speaker) {
             const decoded = await audio.decodeAudioData(await (await fetch(backend + "/speech.wav")).arrayBuffer());
             const padded = audio.createBuffer(1, decoded.length + 64000, audio.sampleRate);
             padded.copyToChannel(decoded.getChannelData(0), 0);
@@ -163,7 +177,7 @@ try {
           selected: constraints[track.kind]?.deviceId?.exact || "" });
         return new MediaStream(tracks);
       };
-    }, { backend, speaker: index === 0 && Boolean(fixture), index });
+    }, { backend, speaker: index === 0 && Boolean(fixture), index, mediaOnly });
     await page.goto(frontend + "/room/" + roomId, { waitUntil: "domcontentloaded", timeout: 60_000 });
     try { await page.getByText("Connected", { exact: true }).waitFor({ timeout: 45_000 }); }
     catch (error) {
@@ -186,6 +200,67 @@ try {
       const statuses = await Promise.all(pages.map((page) => page.locator(".meeting-header, .meeting-toast").allTextContents()));
       throw new Error("Camera setup failed: " + JSON.stringify({ statuses, sources: getProducers().map(({ source }) => source) }), { cause: error });
     }
+    if (mediaOnly) {
+      report("Browser versions " + JSON.stringify({ platform: process.platform, node: process.version,
+        chromium: browser.version(), ...(mixedBrowser && { firefox: mixedBrowser.version(), firefoxRole: firefoxIndex === 0 ? "host" : "viewer" }) }));
+      const statistics = (page) => page.evaluate(async () => {
+        const classify = (candidate) => {
+          const address = candidate.address || candidate.ip || "";
+          const family = address.includes(":") ? "ipv6" : /^\d+\./.test(address) ? "ipv4" : address ? "hostname" : "hidden";
+          return { family, protocol: candidate.protocol, type: candidate.candidateType,
+            addressClass: /^(127\.|::1$)/.test(address) ? "loopback" :
+              /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(address) ? "private" : family };
+        };
+        return Promise.all(window.qaPeerConnections.filter((pc) =>
+          pc.remoteDescription && pc.signalingState !== "closed").map(async (pc) => {
+          let stats;
+          try { stats = Array.from((await pc.getStats()).values()); }
+          catch (error) {
+            return { direction: [], candidates: [], pairs: [], media: [], connection: pc.connectionState, statsError: error.name };
+          }
+          const selected = new Set(stats.filter((entry) => entry.type === "transport").map((entry) => entry.selectedCandidatePairId));
+          const candidates = new Map(stats.filter((entry) => entry.type.endsWith("candidate")).map((entry) => [entry.id, classify(entry)]));
+          const pairs = stats.filter((entry) => entry.type === "candidate-pair").map((entry) => ({
+            state: entry.state, nominated: entry.nominated, selected: selected.has(entry.id) || !!entry.selected,
+            local: candidates.get(entry.localCandidateId), remote: candidates.get(entry.remoteCandidateId),
+            requestsSent: entry.requestsSent, responsesReceived: entry.responsesReceived,
+          }));
+          const media = stats.filter((entry) => entry.type === "inbound-rtp" || entry.type === "outbound-rtp")
+            .map((entry) => ({ type: entry.type, kind: entry.kind || entry.mediaType, framesDecoded: entry.framesDecoded || 0,
+              samplesReceived: entry.totalSamplesReceived || 0, audioEnergy: entry.totalAudioEnergy || 0,
+              packets: entry.packetsReceived ?? entry.packetsSent ?? 0, bytes: entry.bytesReceived ?? entry.bytesSent ?? 0 }));
+          return { direction: pc.getTransceivers().map((entry) => entry.direction),
+            remoteIceLite: pc.remoteDescription.sdp.includes("a=ice-lite"),
+            localCandidateLines: (pc.localDescription?.sdp.match(/^a=candidate:/gm) || []).length,
+            remoteCandidateLines: (pc.remoteDescription.sdp.match(/^a=candidate:/gm) || []).length,
+            ice: pc.iceConnectionState, gathering: pc.iceGatheringState, connection: pc.connectionState,
+            dtls: stats.filter((entry) => entry.type === "transport").map((entry) => entry.dtlsState),
+            candidates: [...candidates.values()], pairs, media };
+        }));
+      });
+      try {
+        await wait(async () => {
+          const observations = await Promise.all(pages.map(statistics));
+          return observations.every((entries) => {
+            const inbound = entries.flatMap(({ media }) => media).filter(({ type }) => type === "inbound-rtp");
+            return inbound.some(({ kind, framesDecoded }) => kind === "video" && framesDecoded > 0) &&
+              inbound.some(({ kind, samplesReceived, audioEnergy }) => kind === "audio" && samplesReceived > 0 && audioEnergy > 0);
+          });
+        }, 20_000);
+      } finally {
+        const server = await Promise.all(getTransports().filter(({ transport }) => !transport.closed).map(async ({ transport, socketId, consumer }) => ({
+          user: namespace.sockets.get(socketId)?.user.id, direction: consumer ? "receive" : "send",
+          ice: transport.iceState, dtls: transport.dtlsState, selected: transport.iceSelectedTuple?.protocol,
+          ...(await transport.getStats().then(([entry]) => ({ rtpBytesReceived: entry.rtpBytesReceived, rtpBytesSent: entry.rtpBytesSent }))),
+        })));
+        report("Server transport stats " + JSON.stringify(server));
+        report("Browser transport stats " + JSON.stringify(await Promise.all(pages.map(statistics))));
+      }
+      for (const page of pages) await page.getByRole("button", { name: "Leave meeting", exact: true }).click();
+      await wait(() => getProducers().length === 0 && getTransports().length === 0);
+      report("Both clients decoded video and received non-silent audio. Call resources were released.");
+      return;
+    }
     const playing = (page) => page.evaluate(() =>
       [...document.querySelectorAll("video")].filter((video) => video.readyState >= 2 && video.videoWidth > 0).length >= 2);
     try {
@@ -201,9 +276,8 @@ try {
       })));
       throw new Error("Video playback did not start: " + JSON.stringify(playback), { cause: error });
     }
-    report(clientCount + (mixedBrowser ? " Chromium/Firefox" : " Chromium") +
+    report(clientCount + " Chromium" +
       " clients received playing video in " + Math.round(performance.now() - since) + " ms.");
-    if (mixedBrowser) return;
     async function speakerConsent() {
       await tools(host, "Live captions");
       await host.getByRole("checkbox", { name: "Allow server transcription of my microphone in this room" }).check();
@@ -527,7 +601,7 @@ try {
     for (const line of diagnostics.slice(-22)) report(line);
   }
 
-  for (const [name, browserType] of [["Firefox", firefox], ["WebKit", webkit]]) {
+  for (const [name, browserType] of mediaOnly ? [] : [["Firefox", firefox], ["WebKit", webkit]]) {
     let implementation;
     try {
       implementation = await browserType.launch();

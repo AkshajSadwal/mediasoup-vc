@@ -68,7 +68,14 @@ npm --prefix frontend run build
 
 For browser integration checks, install and configure Playwright and run `node scripts/verify-meeting-browser.mjs`. Consult the script for fixture requirements, ports, and optional switches; native MediaSoup and browser dependencies must be available. Do not treat unit tests as proof of production WebRTC connectivity, load capacity, or media privacy. Verify private access, forged socket event payloads, revoked permissions, file transfer rejection, captions, recorder cleanup, screen sharing, and breakout isolation with multiple real accounts and browsers before deployment.
 
-No browser performance benchmark or cross-browser compatibility guarantee is asserted here; network, operating system, device permissions, and native media support affect results.
+For a focused mixed-browser check, build the frontend with `BACKEND_URL=http://localhost:4400` and
+`NEXT_PUBLIC_SOCKET_URL=http://localhost:4400`. In the test shell set `MEDIASOUP_LISTEN_IP` and
+`MEDIASOUP_ANNOUNCED_IP` to an active private interface address reachable by both test browsers, and set
+`RAUMA_FIREFOX_MEETING` to `viewer` and then `host` on separate runs. The harness still binds HTTP to loopback.
+On Windows the Firefox loopback-only candidate produced no viable ICE pair. A reachable private IPv4 candidate
+allowed Firefox and Chromium to receive synthetic audio and video in both directions with default browser permissions.
+Use `RAUMA_MEDIA_ONLY=1` for a two-client Chromium control. The focused checks inspect decoded video, received
+audio and call cleanup. Browser device support and public-network RTC need separate verification.
 
 ## Config meeting and team links
 
