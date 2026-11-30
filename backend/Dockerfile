@@ -8,7 +8,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY src/captions/requirements.txt /tmp/captions-requirements.txt
 RUN python3 -m venv /opt/rauma-captions \
-    && /opt/rauma-captions/bin/pip install --no-cache-dir --timeout 60 --retries 3 --only-binary=av,vosk,cffi -r /tmp/captions-requirements.txt
+    && /opt/rauma-captions/bin/python -m pip install --no-cache-dir --timeout 60 --retries 3 --only-binary=:all: pip==26.2 setuptools==84.1.0 \
+    && /opt/rauma-captions/bin/python -m pip install --no-cache-dir --timeout 60 --retries 3 --only-binary=av,vosk,cffi -r /tmp/captions-requirements.txt
 
 FROM node:24.18.0-bookworm-slim
 RUN apt-get update && apt-get install --no-install-recommends -y \

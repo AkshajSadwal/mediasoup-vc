@@ -79,7 +79,7 @@ No browser performance benchmark or cross-browser compatibility guarantee is ass
 
 ## Optional English ASR
 
-1. Install a Python version with Vosk and PyAV wheels for the server platform. Install the pinned packages using `python -m pip install -r backend/src/captions/requirements.txt` in a virtual environment.
+1. Use a Python version with Vosk and PyAV wheels for the server platform. In a virtual environment, use a trusted package index to install `pip>=26.2` before running `python -m pip install -r backend/src/captions/requirements.txt`.
 2. Extract the [English small Vosk model](https://alphacephei.com/vosk/models) `vosk-model-small-en-us-0.15` to a server directory. Set `CAPTIONS_MODEL_PATH` to the extracted model directory and `CAPTIONS_PYTHON` to the virtual environment's Python executable, then start the existing backend. A container running the backend also needs that Python environment and access to the model. A separate HTTP endpoint or FFmpeg executable is unnecessary because PyAV provides the Opus decoder.
 3. The small model is approximately 40 MB compressed and Vosk estimates around 300 MB of runtime memory for small models. Reserve additional headroom for ten recognizers, PyAV, and the SFU. Benchmark against the expected overlap of speakers before sizing production. The default is ten simultaneous speaker recognizers per backend process across all meetings. `CAPTIONS_MAX_SPEAKERS` can raise that limit to 30. ASR has its own subprocess, distinct from both the signaling loop and native SFU.
 
