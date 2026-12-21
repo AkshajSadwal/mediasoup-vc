@@ -1,7 +1,7 @@
 import { joinRoom, disconnectPeer, mountedPeer, audioState, videoState, liveAction, liveSnapshot, readyToMove } from "./events/room.events.js";
 import { createTransportHandler, restartIce, transportConnect } from "./events/transport.events.js";
 import { transportProduce, producerClose, getProducersHandler } from "./events/producer.events.js";
-import { consumeHandler, consumerResume } from "./events/consumer.events.js";
+import { consumeHandler, consumerResume, consumerClose } from "./events/consumer.events.js";
 import { sendChatMessage } from "./events/chat.events.js";
 import { adminSetAudioMuted, adminRemoveParticipant } from "./events/admin.events.js";
 import { rate } from "../live/state.js";
@@ -20,7 +20,7 @@ export default function registerSocketHandlers(socket) {
     "transport-connect": (s, d, cb) => transportConnect(s, d, cb, false),
     "transport-recv-connect": (s, d, cb) => transportConnect(s, d, cb, true),
     "transport-produce": transportProduce, "producer-close": producerClose, getProducers: getProducersHandler,
-    consume: consumeHandler, "consumer-resume": consumerResume,
+    consume: consumeHandler, "consumer-resume": consumerResume, "consumer-close": consumerClose,
     "audio-state": audioState, "video-state": videoState, "live-action": liveAction, "live-snapshot": liveSnapshot,
     "chat-message": sendChatMessage, "admin-mute-participant": adminSetAudioMuted, "admin-remove-participant": adminRemoveParticipant,
   };

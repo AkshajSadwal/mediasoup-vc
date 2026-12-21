@@ -1,4 +1,4 @@
-import { getProducers } from "../producers/producerManager.js";
+import { getProducer } from "../producers/producerManager.js";
 import { getPeer } from "../peers/peerManager.js";
 import Room from "./room.js";
 import {
@@ -51,10 +51,13 @@ export const createRoom = async (roomName, socketId, adminUserId = null) => {
         changedAt = Date.now();
         namespace?.to(roomName).emit("active-speaker", { userId });
       };
+      room.clearSpeaker = (userId) => {
+        if (room.speaker === userId) speaker(null);
+      };
       observer?.on("volumes", ([entry]) => {
-        const source = getProducers().find(({ producer }) => entry?.producer === producer);
+        const source = getProducer(entry?.producer?.id);
         const peer = source && getPeer(source.socketId);
-        if (peer?.ready && peer.roomName === roomName) {
+        if (peer?.ready && peer.audioEnabled && peer.roomName === roomName) {
           clearTimeout(silenceTimer);
           namespace = peer.socket.nsp;
           if (!room.speaker || Date.now() - changedAt >= 2000) speaker(peer.userId);
@@ -95,6 +98,7 @@ export const removePeerFromRoom = (roomName, socketId) => {
   const room = rooms[roomName];
   if (!room) return;
 
+  room.clearSpeaker?.(getPeer(socketId)?.userId);
   room.peers = room.peers.filter((id) => id !== socketId);
 
   if (room.peers.length === 0) {

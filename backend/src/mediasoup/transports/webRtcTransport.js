@@ -27,24 +27,9 @@ const createWebRtcTransport = async (router) => {
   });
 
   transport.on("dtlsstatechange", (state) => {
-    console.log("DTLS STATE", transport.id, state);
     if (state === "closed") {
       transport.close();
     }
-  });
-
-  transport.on("icestatechange", (state) => {
-    console.log("ICE STATE", transport.id, state);
-  });
-
-  transport.on("close", () => {
-    console.log("transport closed:", transport.id);
-  });
-
-  console.log("WEBRTC TRANSPORT READY", transport.id, {
-    listenIp,
-    announcedIp: announcedIp || null,
-    iceCandidates: transport.iceCandidates,
   });
 
   return transport;

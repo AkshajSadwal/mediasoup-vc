@@ -1,4 +1,4 @@
-import { addProducer, getProducers, getProducersByPeer, getProducersByRoom, removeProducer } from "../../mediasoup/producers/producerManager.js";
+import { addProducer, getProducer, getProducersByPeer, getProducersByRoom, removeProducer } from "../../mediasoup/producers/producerManager.js";
 import { getRoom } from "../../mediasoup/rooms/roomManager.js";
 import { getTransportById } from "../../mediasoup/transports/transportManager.js";
 import { SOURCE_KINDS, allowed, audioAllowed, liveRoom, rate, videoAllowed } from "../../live/state.js";
@@ -44,7 +44,6 @@ export async function transportProduce(socket, data, callback) {
     }
     const record = addProducer({ producer, roomName: peer.roomName, socketId: socket.id, source });
     producer.observer.once("close", () => {
-      removeProducer(producer.id, false);
       if (source === "microphone") reconcileCaptions(peer.meeting, record.roomName);
       if (source === "screen-video" && room.presentation === reservation) {
         room.presenter = null;
@@ -73,7 +72,7 @@ export async function transportProduce(socket, data, callback) {
 
 export function producerClose(socket, data, callback) {
   const peer = mountedPeer(socket, data);
-  const record = getProducers().find((entry) => entry.producer.id === data.producerId);
+  const record = getProducer(data.producerId);
   if (record && (record.socketId !== socket.id || record.roomName !== peer.roomName)) throw new Error("Producer ownership required.");
   if (record) removeProducer(record.producer.id);
   callback({ ok: true });

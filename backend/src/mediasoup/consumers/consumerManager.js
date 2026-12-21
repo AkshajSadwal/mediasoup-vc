@@ -1,66 +1,28 @@
-import {
-  addConsumerToPeer,
-  removeConsumerFromPeer,
-} from "../peers/peerManager.js";
+import { addConsumerToPeer, removeConsumerFromPeer, getPeer } from "../peers/peerManager.js";
 
-const consumers = [];
+const consumers = new Map();
 
-export const addConsumer = ({
-  consumer,
-  roomName,
-  socketId,
-}) => {
-  const consumerData = {
-    consumer,
-    roomName,
-    socketId,
-  };
-
-  consumers.push(consumerData);
+export function addConsumer({ consumer, roomName, socketId }) {
+  const record = { consumer, roomName, socketId };
+  consumers.set(consumer.id, record);
   addConsumerToPeer(socketId, consumer.id);
+  return record;
+}
 
-  return consumerData;
-};
+export const getConsumer = (id) => consumers.get(id);
 
-export const getConsumer = (consumerId) => {
-  return consumers.find(
-    (item) => item.consumer.id === consumerId,
-  );
-};
+export function removeConsumer(id, close = true) {
+  const record = consumers.get(id);
+  if (!record) return;
+  consumers.delete(id);
+  removeConsumerFromPeer(record.socketId, id);
+  if (close && !record.consumer.closed) record.consumer.close();
+}
 
-export const removeConsumer = (
-  consumerId,
-  closeConsumer = true,
-) => {
-  const index = consumers.findIndex(
-    (item) => item.consumer.id === consumerId,
-  );
+export function removeConsumers(socketId) {
+  for (const id of getPeer(socketId)?.consumers || []) removeConsumer(id);
+}
 
-  if (index === -1) return;
-
-  const [item] = consumers.splice(index, 1);
-  removeConsumerFromPeer(item.socketId, consumerId);
-
-  if (closeConsumer && !item.consumer.closed) {
-    item.consumer.close();
-  }
-};
-
-export const removeConsumers = (socketId) => {
-  const peerConsumers = consumers.filter(
-    (item) => item.socketId === socketId,
-  );
-
-  for (const item of peerConsumers) {
-    removeConsumer(item.consumer.id, true);
-  }
-};
-
-export const getConsumers = () => consumers;
-export const closeAllConsumers = () => {
-  while (consumers.length > 0) {
-    const item = consumers[0];
-    removeConsumer(item.consumer.id, true);
-  }
-};
-
+export function closeAllConsumers() {
+  for (const id of consumers.keys()) removeConsumer(id);
+}

@@ -1,96 +1,32 @@
-import {
-  addTransportToPeer,
-  removeTransportFromPeer,
-} from "../peers/peerManager.js";
+import { addTransportToPeer, removeTransportFromPeer, getPeer } from "../peers/peerManager.js";
 
-const transports = [];
+const transports = new Map();
 
-export const addTransport = ({
-  transport,
-  roomName,
-  socketId,
-  consumer,
-}) => {
-  const transportData = {
-    transport,
-    roomName,
-    socketId,
-    consumer,
-  };
-
-  transports.push(transportData);
+export function addTransport({ transport, roomName, socketId, consumer }) {
+  const record = { transport, roomName, socketId, consumer };
+  transports.set(transport.id, record);
   addTransportToPeer(socketId, transport.id);
-
-  transport.on("close", () => {
-    removeTransportRecord(transport.id);
+  transport.observer.once("close", () => {
+    transports.delete(transport.id);
+    removeTransportFromPeer(socketId, transport.id);
   });
+  return record;
+}
 
-  return transportData;
-};
+export function getTransportById(id) {
+  const record = transports.get(id);
+  if (record && !record.transport.closed) return record;
+}
 
-export const getTransport = (socketId, consumer = false) => {
-  const transportData = transports.find(
-    (item) =>
-      item.socketId === socketId &&
-      item.consumer === consumer &&
-      !item.transport.closed,
-  );
+export const getTransports = () => [...transports.values()];
 
-  return transportData?.transport;
-};
+export function removeTransports(socketId) {
+  for (const id of getPeer(socketId)?.transports || []) transports.get(id)?.transport.close();
+}
 
-export const getTransportById = (transportId) => {
-  return transports.find(
-    (item) =>
-      item.transport.id === transportId &&
-      !item.transport.closed,
-  );
-};
-
-const removeTransportRecord = (transportId) => {
-  const index = transports.findIndex(
-    (item) => item.transport.id === transportId,
-  );
-
-  if (index === -1) return;
-
-  const [item] = transports.splice(index, 1);
-  removeTransportFromPeer(item.socketId, transportId);
-};
-
-export const removeTransportById = (transportId) => {
-  const item = getTransportById(transportId);
-  if (!item) return;
-
-  item.transport.close();
-  removeTransportRecord(transportId);
-};
-
-export const removeTransports = (socketId) => {
-  const peerTransports = transports.filter(
-    (item) => item.socketId === socketId,
-  );
-
-  for (const item of peerTransports) {
-    item.transport.close();
-    removeTransportRecord(item.transport.id);
+export function closeAllTransports() {
+  for (const { transport } of transports.values()) {
+    try { transport.close(); }
+    catch (error) { console.error("TRANSPORT CLOSE FAILED", transport.id, error); }
   }
-};
-
-export const getTransports = () => transports;
-
-export const closeAllTransports = () => {
-  while (transports.length > 0) {
-    const item = transports[0];
-
-    try {
-      if (!item.transport.closed) {
-        item.transport.close();
-      }
-    } catch (error) {
-      console.error("TRANSPORT CLOSE FAILED", item.transport.id, error);
-    }
-
-    removeTransportRecord(item.transport.id);
-  }
-};
+}

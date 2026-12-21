@@ -1,4 +1,4 @@
-import { getProducers } from "../../mediasoup/producers/producerManager.js";
+import { getProducer } from "../../mediasoup/producers/producerManager.js";
 import { getRoom } from "../../mediasoup/rooms/roomManager.js";
 import { addConsumer, getConsumer, removeConsumer } from "../../mediasoup/consumers/consumerManager.js";
 import { getTransportById } from "../../mediasoup/transports/transportManager.js";
@@ -9,11 +9,11 @@ export async function consumeHandler(socket, data, callback) {
   const peer = mountedPeer(socket, data);
   rate(peer, "consume", 120);
   const { remoteProducerId, rtpCapabilities, serverConsumerTransportId, roomToken } = data;
-  const source = getProducers().find((entry) => entry.producer.id === remoteProducerId &&
-    entry.roomName === peer.roomName && entry.socketId !== socket.id);
+  const source = getProducer(remoteProducerId);
   const transport = getTransportById(serverConsumerTransportId);
   const room = getRoom(peer.roomName);
-  if (!source || !transport?.consumer || transport.socketId !== socket.id || transport.roomName !== peer.roomName ||
+  if (!source || source.roomName !== peer.roomName || source.socketId === socket.id ||
+    !transport?.consumer || transport.socketId !== socket.id || transport.roomName !== peer.roomName ||
     !room?.router.canConsume({ producerId: remoteProducerId, rtpCapabilities })) throw new Error("Cannot subscribe to this source.");
 
   const requests = peer.consuming;
@@ -42,12 +42,21 @@ export async function consumeHandler(socket, data, callback) {
   callback({ params: await requests.get(remoteProducerId) });
 }
 
-export async function consumerResume(socket, data, callback) {
+function ownedConsumer(socket, data) {
   const peer = mountedPeer(socket, data);
   const record = getConsumer(data.serverConsumerId);
   if (!record || record.socketId !== socket.id || record.roomName !== peer.roomName || record.consumer.closed) {
     throw new Error("Consumer ownership required.");
   }
-  await record.consumer.resume();
+  return record.consumer;
+}
+
+export function consumerClose(socket, data, callback) {
+  removeConsumer(ownedConsumer(socket, data).id);
+  callback({ ok: true });
+}
+
+export async function consumerResume(socket, data, callback) {
+  await ownedConsumer(socket, data).resume();
   callback({ ok: true });
 }

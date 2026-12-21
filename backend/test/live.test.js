@@ -12,6 +12,8 @@ import { approveMeetingRequest, createConfiguredMeeting, getMeeting, requestMeet
 import { after, before, test } from "node:test";
 import registerSocketHandlers from "../src/socket/socketHandlers.js";
 import { getPeer } from "../src/mediasoup/peers/peerManager.js";
+import { getConsumer } from "../src/mediasoup/consumers/consumerManager.js";
+import { getTransportById } from "../src/mediasoup/transports/transportManager.js";
 import { getProducersByPeer } from "../src/mediasoup/producers/producerManager.js";
 import { getRoom } from "../src/mediasoup/rooms/roomManager.js";
 import { initializeWorker } from "../src/mediasoup/workers/workerManager.js";
@@ -68,6 +70,36 @@ async function meeting() {
   assert.equal((await member.joinMeeting(id)).live.role, "participant");
   return { id, host, member };
 }
+
+test("spotlight follows room authority, rejects stale peers and clears on departure", async () => {
+  const { id, host, member } = await meeting();
+  const mod = socket("moderator");
+  await mod.joinMeeting(id);
+  const target = { userId: "member", peerId: member.id };
+  assert.ok((await member.live("spotlight", target)).error);
+  assert.ok((await mod.live("spotlight", target)).error);
+  getPeer(mod.id).isModerator = true;
+  assert.ok((await mod.live("spotlight", target)).ok);
+  const { version, spotlight } = host.snapshot();
+  assert.equal(spotlight, "member");
+  await host.live("spotlight", target);
+  assert.equal(host.snapshot().version, version);
+  await host.live("spotlight", { userId: "host", peerId: host.id });
+  assert.ok((await mod.live("spotlight", { userId: null, peerId: member.id })).error);
+  assert.equal(host.snapshot().spotlight, "host");
+  await host.live("spotlight", target);
+  member.disconnect();
+  assert.equal(host.snapshot().spotlight, null);
+  const back = socket("member");
+  await back.joinMeeting(id);
+  assert.ok((await host.live("spotlight", target)).error);
+  assert.ok((await host.live("spotlight", { ...target, peerId: back.id })).ok);
+  getPeer(mod.id).isModerator = false;
+  assert.ok((await mod.live("spotlight", { userId: null })).error);
+  await host.live("spotlight", { userId: null });
+  assert.equal(back.snapshot().spotlight, null);
+  host.disconnect(); mod.disconnect(); back.disconnect();
+});
 
 const opus = (ssrc) => ({
   codecs: [{ mimeType: "audio/opus", payloadType: 111, clockRate: 48000, channels: 2, parameters: {}, rtcpFeedback: [] }],
@@ -205,6 +237,59 @@ test("anonymous ballot has account-based deduplication, room eligibility and hid
   host.disconnect(); restored.disconnect(); late.disconnect();
 });
 
+test("simultaneous meetings isolate identical accounts, RTP sources and teardown", async () => {
+  const rooms = await Promise.all([meeting(), meeting()].map(async (pending) => {
+    const { host, member } = await pending;
+    const name = getPeer(member.id).roomName;
+    const { router } = getRoom(name);
+    const { producer, transportId } = await addMic(host, 3290);
+    const { params } = await member.signal("createWebRtcTransport", { sender: false });
+    const subscribe = (id, transport = params.id) => member.signal("consume", {
+      remoteProducerId: id, serverConsumerTransportId: transport, rtpCapabilities: router.rtpCapabilities,
+    });
+    const result = await subscribe(producer.id);
+    const { consumer } = getConsumer(result.params.id);
+    return { host, member, name, router, producer, consumer, subscribe, send: transportId, recv: params.id };
+  }));
+  const [a, b] = rooms;
+  assert.notEqual(a.router.id, b.router.id);
+  assert.match((await a.subscribe(b.producer.id)).error, /Cannot subscribe/);
+  assert.match((await b.subscribe(b.producer.id, a.recv)).error, /Cannot subscribe/);
+  for (const room of rooms) {
+    assert.ok(!room.router.closed && !room.producer.closed && !room.consumer.closed);
+    await room.consumer.dump();
+    room.member.disconnect();
+    room.host.disconnect();
+    assert.ok(room.router.closed && room.producer.closed && room.consumer.closed);
+    assert.equal(getRoom(room.name), undefined);
+    assert.equal(getConsumer(room.consumer.id), undefined);
+    assert.equal(getTransportById(room.send), undefined);
+    assert.equal(getTransportById(room.recv), undefined);
+    assert.equal(getPeer(room.host.id), undefined);
+    assert.equal(getPeer(room.member.id), undefined);
+  }
+});
+
+test("consumer cleanup is owner scoped and a failed subscription can be recreated", async () => {
+  const { host, member } = await meeting();
+  const { producer } = await addMic(host, 3291);
+  const { params } = await member.signal("createWebRtcTransport", { sender: false });
+  const request = { remoteProducerId: producer.id, serverConsumerTransportId: params.id,
+    rtpCapabilities: getRoom(getPeer(member.id).roomName).router.rtpCapabilities };
+  const subscribe = () => member.signal("consume", request);
+  const [one, two] = await Promise.all([subscribe(), subscribe()]);
+  assert.ok(one.params?.id, one.error);
+  assert.equal(one.params.id, two.params.id);
+  const close = { serverConsumerId: one.params.id };
+  assert.ok((await host.signal("consumer-close", close)).error);
+  assert.ok((await member.signal("consumer-close", close)).ok);
+  assert.equal(getPeer(member.id).consumers.length, 0);
+  const again = await subscribe();
+  assert.ok(again.params?.id, again.error);
+  assert.notEqual(again.params.id, one.params.id);
+  member.disconnect(); host.disconnect();
+});
+
 test("breakout movement keeps parent authority and rejects stale media, ballots and other-room files", async () => {
   const { id, host, member } = await meeting();
   const { producer } = await addMic(host, 2233);
@@ -216,6 +301,7 @@ test("breakout movement keeps parent authority and rejects stale media, ballots 
   assert.match((await member.live("board-clear")).error, /connection has changed/);
   const joined = await member.joinMeeting(id);
   assert.equal(joined.live.roomId, breakout);
+  assert.ok((await host.live("spotlight", { userId: "member", peerId: member.id })).error);
   assert.notEqual(stale, member.token);
   assert.notEqual(getRoom(getPeer(host.id).roomName).router.id, getRoom(getPeer(member.id).roomName).router.id);
   assert.deepEqual((await member.signal("getProducers")).producers, []);

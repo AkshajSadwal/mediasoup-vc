@@ -16,6 +16,7 @@ export function syncAudio(peer) {
     }
   }
   reconcileCaptions(peer.meeting, peer.roomName);
+  if (peer.forcedAudioMuted === restricted && peer.audioEnabled === enabled) return;
   peer.forcedAudioMuted = restricted;
   peer.audioEnabled = enabled;
   peer.socket.emit("admin-audio-state", { roomToken: peer.roomToken, enabled, mutedByAdmin: restricted,
@@ -31,6 +32,7 @@ export function syncVideo(peer) {
       update.catch(() => removeProducer(producer.id));
     }
   }
+  if (peer.videoEnabled === enabled) return;
   peer.videoEnabled = enabled;
   peer.socket.emit("host-video-state", { roomToken: peer.roomToken, enabled });
   peer.socket.to(peer.roomName).emit("video-state", { peerId: peer.socket.id, enabled });
@@ -206,11 +208,19 @@ export function applyLiveAction(peer, action, data, move, closeRooms, saveSchedu
       if (data.active) featureOnly(peer, "recording");
       member.recording = data.active;
       break;
-    case "spotlight":
-      requireCondition(role(peer) !== "participant", "Moderator permission required.");
-      requireCondition(data.userId === null || (target?.peer?.ready && target.peer.activeRoomId === peer.activeRoomId));
+    case "spotlight": {
+      requireCondition(["host", "moderator"].includes(role(peer)), "Moderator permission required.");
+      // New clients bind the action to a connection. Ignore a stale clear
+      // after another moderator has already selected a different peer.
+      const selected = data.userId === null ? meeting.members.get(room.spotlight) : target;
+      if (data.userId !== null || data.peerId !== undefined) {
+        requireCondition(selected?.peer?.ready && selected.peer.activeRoomId === peer.activeRoomId &&
+          (data.peerId === undefined || selected.peer.socket.id === data.peerId), "Participant changed.");
+      }
+      if (room.spotlight === data.userId) return;
       room.spotlight = data.userId;
       break;
+    }
     case "present-board":
       featureOnly(peer, "whiteboard");
       requireCondition(typeof data.active === "boolean");
