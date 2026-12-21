@@ -19,14 +19,16 @@ function drawMeeting(canvas, element) {
   context.fillRect(0, 0, canvas.width, canvas.height);
   for (const tile of layout.querySelectorAll("[data-record-tile]")) {
     const rect = tile.getBoundingClientRect();
-    if (!rect.width || !rect.height || rect.right <= box.left || rect.left >= box.right) continue;
+    if (!rect.width || !rect.height || rect.right <= box.left || rect.left >= box.right || rect.bottom <= box.top || rect.top >= box.bottom) continue;
     const x = left + (rect.left - box.left) * scale;
     const y = top + (rect.top - box.top) * scale;
     const w = rect.width * scale;
     const h = rect.height * scale;
     context.save();
     context.beginPath();
-    context.rect(left, top, box.width * scale, box.height * scale);
+    const clip = tile.closest(".meeting-board-surface")?.getBoundingClientRect() || box;
+    context.rect(left + (clip.left - box.left) * scale, top + (clip.top - box.top) * scale,
+      clip.width * scale, clip.height * scale);
     context.clip();
     context.fillStyle = "#e7effb";
     context.fillRect(x, y, w, h);

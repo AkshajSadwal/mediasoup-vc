@@ -131,7 +131,7 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
         if (!room.closed) notify(error.message);
       }
     } catch (error) {
-      await stopScreen(true, next);
+      if (next) await stopScreen(true, next);
       if (error.name !== "NotAllowedError" && !room.closed) notify(error.message);
     } finally {
       if (screenAttempt.current === attempt) screenAttempt.current = null;
@@ -225,6 +225,13 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
   useEffect(() => {
     if (!authReady) return;
     let disposed = false;
+    const admission = new AbortController();
+    const releaseCapture = () => {
+      capture.current?.getTracks().forEach((track) => track.stop());
+      capture.current = null;
+      cameraTrack.current = null;
+      setCamera(null); setMic(null); setRawVideoTrack(null);
+    };
     let gen = 0;
     let socket;
     let reactionTimer;
@@ -248,22 +255,25 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
     const begin = async () => {
       if (!hasToken || !latestToken.current) return router.replace(`/login?callbackUrl=${encodeURIComponent(route)}`);
       const check = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}`, {
+        signal: admission.signal,
         headers: { Authorization: `Bearer ${latestToken.current}` },
       });
       if (disposed) return;
-      if (check.ok && !(await check.json()).open) return router.replace(`/waiting/${meetingId}`);
+      if (check.ok && !(await check.json()).open) {
+        if (!disposed) router.replace(`/waiting/${meetingId}`);
+        return;
+      }
       if (!check.ok && check.status !== 404) throw new Error(`Meeting check failed (${check.status}).`);
       if (disposed) return;
       socket = io(`${socketOrigin}/mediasoup`, {
         path: "/socket.io", auth: (send) => send({ token: latestToken.current }), autoConnect: false,
       });
       connection.current = socket;
-      let pending = new Map();
-      let closed = new Set();
       let replaced = false;
 
       const join = async () => {
         const generation = ++gen;
+        let mediaReady = false;
         const valid = () => !disposed && generation === gen && socket.connected;
         try {
           const response = await request(socket, "joinRoom", { roomName: meetingId, teamToken });
@@ -285,32 +295,53 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
           if (mediaIntent.current.video === false && room.videoEnabled) await room.ask("video-state", { enabled: false });
           if (!valid()) return;
           mediaIntent.current = { audio: room.audioEnabled, video: room.videoEnabled };
-          for (const signal of [...existing, ...pending.values()]) if (!closed.has(signal.producerId)) void room.subscribe(signal);
-          pending.clear();
+          for (const signal of existing) void room.subscribe(signal);
           setMedia(room);
+          mediaReady = true;
 
-          if ((!capture.current || !capture.current.getTracks().length) && (room.audioEnabled || room.videoEnabled) && navigator.mediaDevices?.getUserMedia) {
-            permissionPrompt ??= captureDevices(room.audioEnabled, room.videoEnabled, userId).then((stream) => {
-              if (disposed || current.current !== room) { stream.getTracks().forEach((track) => track.stop()); return null; }
-              // Camera state may have changed while the browser permission prompt was open.
-              if (!room.videoEnabled) for (const track of stream.getVideoTracks()) {
-                stream.removeTrack(track);
-                track.stop();
+          if (permissionPrompt) await permissionPrompt.catch(() => undefined);
+          if (!valid()) return;
+          const needsInput = (kind) => !capture.current?.getTracks().some(
+            (track) => track.kind === kind && track.readyState === "live");
+          const needAudio = room.audioEnabled && needsInput("audio");
+          const needVideo = room.videoEnabled && needsInput("video");
+          if ((needAudio || needVideo) && navigator.mediaDevices?.getUserMedia) {
+            permissionPrompt = captureDevices(needAudio, needVideo, userId).then((stream) => {
+              // Device selections and moderation can change while a permission prompt is open.
+              for (const track of stream.getTracks()) {
+                const enabled = track.kind === "video" ? room.videoEnabled : room.audioEnabled;
+                if (!valid() || !enabled || !needsInput(track.kind)) {
+                  track.stop();
+                  continue;
+                }
+                capture.current ??= new MediaStream();
+                capture.current.addTrack(track);
+                watchDevice(track.kind, track);
               }
-              capture.current = stream;
-              for (const track of stream.getTracks()) watchDevice(track.kind, track);
-              return stream;
             }).finally(() => { permissionPrompt = null; });
-            await permissionPrompt;
+            try { await permissionPrompt; }
+            catch (error) {
+              if (!valid()) return;
+              notify(error.name === "NotAllowedError"
+                ? "Camera or microphone access was denied. You can still receive meeting media."
+                : "Check your camera and microphone settings. You can still receive meeting media.");
+            }
           }
-          if (!valid() || !capture.current) return;
+          if (!valid()) return;
+          // A denied prompt or partial capture must not advertise a live device.
+          for (const kind of ["audio", "video"]) {
+            if (room[kind + "Enabled"] && needsInput(kind)) {
+              void room.ask(kind + "-state", { enabled: false }).catch(() => undefined);
+            }
+          }
+          if (!capture.current) return;
           const audio = capture.current.getAudioTracks()[0];
           const video = capture.current.getVideoTracks()[0];
           if (audio) {
             audio.enabled = room.audioEnabled;
             setMic(new MediaStream([audio]));
           }
-          if (video) {
+          if (video && !room.producers.has("camera")) {
             video.enabled = room.videoEnabled;
             cameraTrack.current = video;
             setRawVideoTrack(video);
@@ -318,16 +349,22 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
             setVideo(video.enabled);
           }
           const publishCamera = async () => {
-            if (!room.videoEnabled || video?.readyState !== "live") return;
+            if (!room.videoEnabled || room.producers.has("camera") || video?.readyState !== "live") return;
             await room.produce("camera", video);
             // An off event can arrive while WebRTC is creating the producer.
             if (!room.videoEnabled && !room.closed) await room.stopSource("camera");
           };
-          const result = await Promise.allSettled([publishCamera(), room.audioEnabled && room.produce("microphone", audio)]);
+          const result = await Promise.allSettled([publishCamera(), room.audioEnabled && audio && room.produce("microphone", audio)]);
           if (valid()) {
             for (const [index, entry] of result.entries()) {
               if (entry.status === "rejected") {
                 const source = index === 0 ? "Camera" : "Microphone";
+                const kind = index === 0 ? "video" : "audio";
+                const track = index === 0 ? video : audio;
+                if (capture.current?.getTracks().includes(track) && !room.producers.has(index === 0 ? "camera" : "microphone")) {
+                  track.enabled = false;
+                  void room.ask(kind + "-state", { enabled: false }).catch(() => undefined);
+                }
                 console.warn(source + " publication failed", entry.reason?.message);
                 notify(source + " could not be published.");
               }
@@ -336,16 +373,16 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
 
         } catch (error) {
           if (!valid()) return;
+          if (error.message === "ROOM_CHANGED") return void join();
+          // A failed device/transport handshake can leave a half-joined peer on the SFU.
+          if (!mediaReady) socket.disconnect();
           if (error.message === "WAITING_ROOM" || error.message === "JOIN_APPROVAL_REQUIRED") return router.replace(`/waiting/${meetingId}`);
           if (error.message === "AUTH_REQUIRED") return router.replace(`/login?callbackUrl=${encodeURIComponent(route)}`);
-          if (error.message === "ROOM_CHANGED") return void join();
-          notify(error.name === "NotAllowedError" ? "Camera or microphone access was denied. You can still receive meeting media." : error.message);
+          notify(mediaReady ? error.message : error.message + " Reload to retry.");
         }
       };
       const reset = (reason) => {
         ++gen;
-        pending = new Map();
-        closed = new Set();
         return clearRoom(reason);
       };
       const updatePeer = (data) => {
@@ -377,10 +414,11 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
       });
       socket.on("auth-expired", () => { authExpired = true; });
       socket.on("media-unavailable", () => notify("Meeting media is temporarily unavailable. Reconnecting…"));
-      socket.on("disconnect", (reason) => {
+      socket.on("disconnect", () => {
         reset("disconnected");
+        if (replaced || !socket.active) releaseCapture();
         if (authExpired) void recoverAuth();
-        if (!disposed && !replaced && reason !== "io server disconnect") notify("Connection lost. Reconnecting…");
+        if (!disposed && !replaced && socket.active) notify("Connection lost. Reconnecting…");
       });
       socket.on("session-replaced", () => {
         replaced = true;
@@ -408,21 +446,21 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
         if (!disposed && gen === movingGeneration && socket.connected) void join();
       });
       socket.on("new-producer", (data) => {
-        if (closed.has(data.producerId)) return;
+        // getProducers is requested after the receive transport exists.
+        // It covers earlier signals. RoomMedia deduplicates live arrivals.
         if (current.current?.receive) void current.current.subscribe(data);
-        else pending.set(data.producerId, data);
       });
       socket.on("producer-closed", ({ remoteProducerId, roomToken }) => {
         if (current.current?.token !== roomToken) return;
-        closed.add(remoteProducerId);
-        if (closed.size > 256) closed.delete(closed.values().next().value);
-        pending.delete(remoteProducerId);
         current.current.remove(remoteProducerId);
       });
-      socket.on("participant-joined", (data) => setParticipants((previous) => [...previous.filter((entry) => entry.peerId !== data.peerId), data]));
+      socket.on("participant-joined", (data) => setParticipants((previous) =>
+        previous.some((entry) => entry.peerId === data.peerId)
+          ? previous.map((entry) => entry.peerId === data.peerId ? data : entry)
+          : [...previous, data]));
       socket.on("participant-left", ({ peerId }) => {
         setParticipants((previous) => previous.filter((entry) => entry.peerId !== peerId));
-        for (const item of current.current?.consumers.values() || []) if (item.peerId === peerId) current.current.remove(item.producerId);
+        current.current?.removePeer(peerId);
       });
       socket.on("participant-state", (data) => {
         if (data.peerId === socket.id) setSelf(data);
@@ -478,16 +516,14 @@ export function useMeetingSession({ meetingId, userId, token, authReady, router,
     begin().catch((error) => { if (!disposed) notify(error.message); });
     return () => {
       disposed = true;
+      admission.abort();
       ++gen;
       clearRoom("left");
       socket?.removeAllListeners();
       socket?.disconnect();
       connection.current = null;
-      capture.current?.getTracks().forEach((track) => track.stop());
-      capture.current = null;
+      releaseCapture();
       mediaIntent.current = { audio: null, video: null };
-      cameraTrack.current = null;
-      setCamera(null); setMic(null); setRawVideoTrack(null);
     };
   }, [meetingId, userId, hasToken, authReady, router, notify, stopScreen, releaseCamera, watchDevice]);
 

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import HomeDialog from "./HomeDialog";
+import { useState } from "react";
 import { CalendarClock, Link2, Video, X } from "lucide-react";
 
 export default function MeetingActionModal({ mode = "create", onClose, onCreateInstant, onSchedule, onJoin, onConfigure }) {
@@ -11,12 +12,6 @@ export default function MeetingActionModal({ mode = "create", onClose, onCreateI
   const [roomId, setRoomId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    const onKeyDown = (event) => event.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -43,19 +38,19 @@ export default function MeetingActionModal({ mode = "create", onClose, onCreateI
   };
 
   return (
-    <div className="fixed inset-0 z-[100] grid place-items-center bg-[#131c33]/50 p-3 backdrop-blur-[7px] sm:p-5" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-labelledby="meeting-action-title" className="max-h-[calc(100dvh-24px)] w-full max-w-[510px] overflow-y-auto rounded-[25px] border border-[#e6ebf2] bg-white shadow-[0_30px_100px_rgba(22,38,66,0.25)] sm:rounded-[28px]">
-        <div className="flex items-start justify-between px-7 pb-4 pt-6">
+    <HomeDialog titleId="meeting-action-title" onClose={onClose} busy={busy}>
+      <div className="w-full max-w-[510px] rounded-[25px] border border-[#e6ebf2] bg-white shadow-[0_30px_100px_rgba(22,38,66,0.25)] sm:rounded-[28px]">
+        <div className="flex items-start justify-between px-4 sm:px-7 pb-4 pt-6">
           <div>
             <h2 id="meeting-action-title" className="text-[23px] font-semibold tracking-[-0.03em] text-[#111827]">{activeMode === "join" ? "Join a meeting" : "New meeting"}</h2>
             <p className="mt-1 text-[13px] text-[#778397]">{activeMode === "join" ? "Enter a room code to join." : "Start now or reserve a room for later."}</p>
           </div>
-          <button type="button" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-full text-[#738096] transition hover:bg-[#f3f6fa] hover:text-[#111827]" aria-label="Close">
+          <button type="button" onClick={onClose} className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[#738096] transition hover:bg-[#f3f6fa] hover:text-[#111827]" aria-label="Close">
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="px-7 pb-7">
+        <div className="px-4 sm:px-7 pb-7">
           {activeMode === "join" ? (
             <form onSubmit={submit} className="space-y-5">
               <div className="rounded-[18px] bg-[#f4f8fd] p-4">
@@ -67,7 +62,7 @@ export default function MeetingActionModal({ mode = "create", onClose, onCreateI
                   </div>
                 </div>
               </div>
-              <input autoFocus aria-label="Meeting code" required value={roomId} onChange={(e) => setRoomId(e.target.value)} placeholder="Enter meeting code" className="h-13 w-full rounded-[14px] border border-[#dfe5ee] bg-white px-4 text-[15px] outline-none transition focus:border-[#2a77f4] focus:ring-4 focus:ring-[#2a77f4]/10" />
+              <input data-initial-focus aria-label="Meeting code" required value={roomId} onChange={(e) => setRoomId(e.target.value)} placeholder="Enter meeting code" className="h-13 w-full rounded-[14px] border border-[#dfe5ee] bg-white px-4 text-[15px] outline-none transition focus:border-[#2a77f4] focus:ring-4 focus:ring-[#2a77f4]/10" />
               {error && <p className="rounded-[13px] bg-[#fff0f1] px-4 py-3 text-[13px] font-medium text-[#c53b4a]">{error}</p>}
               <button disabled={busy} className="h-[54px] w-full rounded-[15px] bg-[#176df3] text-[15px] font-semibold text-white shadow-[0_14px_30px_rgba(23,109,243,0.2)] transition hover:bg-[#0f62e6] disabled:opacity-60">{busy ? "Joining..." : "Join meeting"}</button>
             </form>
@@ -103,6 +98,6 @@ export default function MeetingActionModal({ mode = "create", onClose, onCreateI
           )}
         </div>
       </div>
-    </div>
+    </HomeDialog>
   );
 }

@@ -78,6 +78,23 @@ export function useCaptions(media, audioEnabled = false) {
   const subscription = useRef(null);
   const [view, setView] = useState({});
   const [consent, setConsent] = useState({});
+  if (view.media && view.media !== media) setView({});
+  if (consent.media && consent.media !== media) setConsent({});
+
+  const enabled = view.media === media && Boolean(view.mode);
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = setInterval(() => {
+      const cutoff = Date.now() - 8000;
+      setView((prior) => {
+        const entries = Object.entries(prior.entries || {});
+        if (!entries.some(([, line]) => line.text && line.receivedAt < cutoff)) return prior;
+        return { ...prior, entries: Object.fromEntries(entries.map(([id, line]) =>
+          [id, line.receivedAt < cutoff ? { ...line, text: "" } : line])) };
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [enabled]);
 
   useEffect(() => {
     if (!media) return;
@@ -97,14 +114,6 @@ export function useCaptions(media, audioEnabled = false) {
     };
     media.socket.on("caption-update", receive);
     media.socket.on("caption-status", unavailable);
-    const timer = setInterval(() => {
-      setView((prior) => {
-        const stale = Object.values(prior.entries || {}).some((entry) => entry.text && Date.now() - entry.receivedAt > 8000);
-        if (!stale) return prior;
-        return { ...prior, entries: Object.fromEntries(Object.entries(prior.entries).map(([id, entry]) =>
-          [id, Date.now() - entry.receivedAt > 8000 ? { ...entry, text: "" } : entry])) };
-      });
-    }, 1000);
     return () => {
       const scope = subscription.current;
       if (scope?.media === media) {
@@ -115,7 +124,6 @@ export function useCaptions(media, audioEnabled = false) {
       }
       media.socket.off("caption-update", receive);
       media.socket.off("caption-status", unavailable);
-      clearInterval(timer);
     };
   }, [media]);
 

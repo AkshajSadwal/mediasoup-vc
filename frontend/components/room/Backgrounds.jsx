@@ -6,14 +6,14 @@ function ImageOption({ image, effects, remove, approved }) {
   useEffect(() => {
     const url = URL.createObjectURL(image.blob);
     const element = preview.current;
-    element.src = url;
+    element.style.backgroundImage = `url("${url}")`;
     return () => {
-      element.removeAttribute("src");
+      element.style.backgroundImage = "";
       URL.revokeObjectURL(url);
     };
   }, [image.blob]);
   return <div className="meeting-inline">
-    <img ref={preview} alt="" width="72" height="44" className="rounded object-cover" />
+    <span ref={preview} aria-hidden="true" className="h-11 w-[72px] shrink-0 rounded bg-cover bg-center" />
     <button disabled={effects.loading || !approved} aria-pressed={effects.id === image.id} onClick={() => effects.choose("image", image)}>{image.name}</button>
     <button disabled={effects.loading} onClick={() => remove(image)}>Delete</button>
   </div>;

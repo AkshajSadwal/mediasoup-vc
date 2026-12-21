@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import ProfileImage from "@/components/ProfileImage";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { MicOff, Pin, PinOff, Presentation } from "lucide-react";
 
-export function StreamElement({ stream, audio = false, onBlocked, onOrientationChange, sink, onSinkError }) {
+export const StreamElement = memo(function StreamElement({ stream, audio = false, onBlocked, onOrientationChange, sink, onSinkError }) {
   const ref = useRef(null);
   useEffect(() => {
     const element = ref.current;
-    if (audio && element?.setSinkId) void element.setSinkId(sink || "").catch(() => { if (sink) onSinkError?.(); });
+    let current = true;
+    if (audio && element?.setSinkId) void element.setSinkId(sink || "").catch(() => { if (current && sink) onSinkError?.(); });
+    return () => { current = false; };
   }, [audio, sink, onSinkError]);
   useEffect(() => {
     const element = ref.current;
@@ -24,7 +27,7 @@ export function StreamElement({ stream, audio = false, onBlocked, onOrientationC
       element.addEventListener("resize", updateOrientation);
       updateOrientation();
     }
-    element.play().catch((error) => { if (error.name === "NotAllowedError") onBlocked?.(); });
+    element.play().catch((error) => { if (element.srcObject === stream && error.name === "NotAllowedError") onBlocked?.(); });
     return () => {
       element.removeEventListener("loadedmetadata", updateOrientation);
       element.removeEventListener("resize", updateOrientation);
@@ -32,7 +35,7 @@ export function StreamElement({ stream, audio = false, onBlocked, onOrientationC
     };
   }, [stream, audio, onBlocked, onOrientationChange]);
   return audio ? <audio ref={ref} autoPlay /> : <video ref={ref} autoPlay playsInline muted />;
-}
+});
 
 export function MeetingAudio({ items, sink, onSinkError }) {
   const container = useRef(null);
@@ -52,23 +55,21 @@ function Tile({ person, stream, presentation, pinned, onPin, onSpotlight, staged
   const name = person?.name || "Participant";
   const [orientation, setOrientation] = useState("landscape");
   const updateOrientation = useCallback((value) => setOrientation((current) => current === value ? current : value), []);
-  const avatarUrl = person?.avatarUrl?.startsWith("http") ? person.avatarUrl :
-    person?.avatarUrl ? (process.env.NEXT_PUBLIC_BACKEND_URL || "") + person.avatarUrl : null;
   return (
     <div className={presentation ? "meeting-tile meeting-tile--presentation" : "meeting-tile"}
       data-orientation={stream ? orientation : "landscape"}
       data-speaking={speaking ? "true" : "false"}
       data-record-tile data-name={presentation ? name + " • Sharing screen" : name}>
       {stream ? <StreamElement stream={stream} onOrientationChange={updateOrientation} /> : <div className="meeting-avatar">
-        {avatarUrl ? <img alt="" src={avatarUrl} /> : name.charAt(0).toUpperCase()}
+        {person?.avatarUrl ? <ProfileImage src={person.avatarUrl} size={108} /> : name.charAt(0).toUpperCase()}
       </div>}
       <div className="meeting-tile-caption">
         {!presentation && person?.audioEnabled === false && <span className="meeting-tile-muted" aria-label="Microphone off"><MicOff size={14} /></span>}
         <span title={name}>{name}{presentation ? " • Sharing screen" : ""}</span>
       </div>
       {!presentation && <div className="meeting-tile-actions">
-        {onSpotlight && <button type="button" onClick={onSpotlight} title={staged ? "Remove spotlight" : "Spotlight for this room"} aria-label={staged ? "Remove spotlight" : "Spotlight for this room"}><Presentation size={16} /></button>}
-        <button type="button" onClick={onPin} title={pinned ? "Unpin " + name : "Pin " + name} aria-label={pinned ? "Unpin " + name : "Pin " + name}>
+        {onSpotlight && <button type="button" onClick={onSpotlight} aria-pressed={staged} title={staged ? "Remove spotlight" : "Spotlight for this room"} aria-label={(staged ? "Remove spotlight from " : "Spotlight for this room · ") + name}><Presentation size={16} /></button>}
+        <button type="button" onClick={onPin} aria-pressed={pinned} title={pinned ? "Unpin " + name : "Pin " + name} aria-label={pinned ? "Unpin " + name : "Pin " + name}>
           {pinned ? <PinOff size={16} /> : <Pin size={16} />}
         </button>
       </div>}
@@ -76,30 +77,48 @@ function Tile({ person, stream, presentation, pinned, onPin, onSpotlight, staged
   );
 }
 
-export default function VideoGrid({ people, cameras, screen, board, pinned, setPin, spotlight, activeSpeaker, onSpotlight, page, setPage }) {
-  // An active-speaker event must NEVER move a tile between the grid and stage.
-  // Only an intentional pin, host spotlight, presentation or board opens the stage.
-  const featured = people.find((person) => person.userId === (pinned || spotlight));
-  const stage = Boolean(screen || board || featured);
-  const others = people.filter((person) => screen || board || person !== featured);
+export default function VideoGrid({ people, cameras, screen, board, spotlight, activeSpeaker, onSpotlight }) {
+  const [pin, setPin] = useState(null);
+  const [page, setPage] = useState(0);
+  const pending = useRef(null);
+  const pinned = people.find((person) => person.peerId === pin);
+  const highlighted = people.find((person) => person.userId === spotlight);
+  if (pin && !pinned) setPin(null);
+  const presenting = Boolean(screen || board);
+  const featured = !presenting && (pinned || highlighted);
+  const stage = Boolean(presenting || featured);
   const limit = 4;
-  const lastPage = Math.max(0, Math.ceil(others.length / limit) - 1);
+  const lastPage = Math.max(0, Math.ceil(people.length / limit) - 1);
   const currentPage = Math.min(page, lastPage);
-  const renderTile = (person) => <Tile key={person.peerId} person={person}
-    stream={person.videoEnabled === false ? null : cameras.get(person.peerId)}
-    pinned={pinned === person.userId} staged={spotlight === person.userId}
-    speaking={Boolean(activeSpeaker && person.userId === activeSpeaker)}
-    onPin={() => setPin(pinned === person.userId ? null : person.userId)}
-    onSpotlight={onSpotlight ? () => onSpotlight(spotlight === person.userId ? null : person.userId) : null} />;
+  if (page !== currentPage) setPage(currentPage);
+
+  // A second click can precede the first snapshot. Toggle the last intent,
+  // while only the acknowledged room state determines the visible stage.
+  const toggleSpotlight = async (person) => {
+    const previous = pending.current ? pending.current.userId : spotlight;
+    const intent = { userId: previous === person.userId ? null : person.userId, peerId: person.peerId };
+    pending.current = intent;
+    try { await onSpotlight(intent); }
+    finally { if (pending.current === intent) pending.current = null; }
+  };
   return (
     <section className="meeting-video-area" aria-label="Meeting stage">
-      {pinned && spotlight && pinned !== spotlight && <button className="meeting-return" onClick={() => setPin(null)}>Return to spotlight</button>}
-      <div className={stage ? "meeting-layout meeting-staged" : "meeting-layout"} data-record-layout>
-        {stage && <div className="meeting-stage">
-          {screen ? <Tile presentation person={screen.person} stream={screen.stream} /> : board || renderTile(featured)}
+      {!presenting && pinned && highlighted && pinned !== highlighted && <button className="meeting-return" onClick={() => setPin(null)}>Return to spotlight</button>}
+      <div className="meeting-layout" data-record-layout data-solo={Boolean(featured && people.length === 1)}>
+        {presenting && <div className="meeting-stage">
+          {screen ? <Tile presentation person={screen.person} stream={screen.stream} /> : board}
         </div>}
-        <div className={stage ? "meeting-thumbnails" : "meeting-grid"} data-count={Math.min(others.length, 10)}>
-          {others.map((person, index) => <div className={stage || Math.floor(index / limit) === currentPage ? "meeting-cell" : "meeting-cell meeting-mobile-hidden"} key={person.peerId}>{renderTile(person)}</div>)}
+        {/* Keep each peer under one stable parent, including the staged camera. */}
+        <div className={stage ? "meeting-thumbnails" : "meeting-grid"} data-count={people.length}
+          data-page-size={Math.min(limit, people.length - currentPage * limit)}>
+          {people.map((person, index) => <div key={person.peerId}
+            className={person === featured ? "meeting-cell meeting-stage" : "meeting-cell"}
+            data-offpage={!stage && Math.floor(index / limit) !== currentPage}>
+            <Tile person={person} stream={person.videoEnabled === false ? null : cameras.get(person.peerId)}
+              pinned={person === pinned} staged={person === highlighted} speaking={person.userId === activeSpeaker}
+              onPin={() => setPin((current) => current === person.peerId ? null : person.peerId)}
+              onSpotlight={onSpotlight ? () => toggleSpotlight(person) : null} />
+          </div>)}
         </div>
       </div>
       {!stage && lastPage > 0 && <nav className="meeting-paging" aria-label="Participant pages">

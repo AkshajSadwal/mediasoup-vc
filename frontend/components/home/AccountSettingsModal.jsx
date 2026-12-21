@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import ProfileImage from "@/components/ProfileImage";
+import DeleteAccount from "./DeleteAccount";
+import HomeDialog from "./HomeDialog";
+import { useRef, useState } from "react";
 import { Camera, X, UserRound, Save } from "lucide-react";
 import { useSession } from "next-auth/react";
-import DeleteAccount from "./DeleteAccount";
-
-const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || "";
 
 export default function AccountSettingsModal({ session, onClose }) {
   const { update } = useSession();
@@ -15,14 +15,6 @@ export default function AccountSettingsModal({ session, onClose }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const fileRef = useRef(null);
-
-  const resolveImage = (value) => !value ? "" : value.startsWith("http") || value.startsWith("data:") ? value : `${BACKEND_URL}${value}`;
-
-  useEffect(() => {
-    const onKey = (event) => { if (event.key === "Escape" && !saving) onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, saving]);
 
   const chooseImage = (event) => {
     const file = event.target.files?.[0];
@@ -80,8 +72,8 @@ export default function AccountSettingsModal({ session, onClose }) {
   };
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#0f1b2d]/35 px-4 py-6 backdrop-blur-[5px]" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
-      <section role="dialog" aria-modal="true" aria-labelledby="account-settings-title" className="max-h-[calc(100dvh-3rem)] w-full max-w-lg overflow-y-auto rounded-[26px] border border-[#e1eaf5] bg-white p-6 shadow-[0_28px_90px_rgba(15,35,65,0.24)] sm:p-8">
+    <HomeDialog titleId="account-settings-title" onClose={onClose} busy={saving}>
+      <section className="w-full max-w-lg rounded-[26px] border border-[#e1eaf5] bg-white p-4 shadow-[0_28px_90px_rgba(15,35,65,0.24)] sm:p-8">
         <div className="mb-6 flex items-start justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#176df3]">Your profile</p>
@@ -92,14 +84,14 @@ export default function AccountSettingsModal({ session, onClose }) {
         </div>
 
         <form onSubmit={save} className="space-y-6">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4 sm:flex-nowrap">
             <div className="relative grid h-20 w-20 shrink-0 place-items-center overflow-hidden rounded-full border border-[#dce7f5] bg-[#eaf2ff] text-[#176df3]">
-              {preview ? <img src={resolveImage(preview)} alt="Profile preview" className="h-full w-full object-cover"/> : <UserRound size={32}/>}
+              {preview ? <ProfileImage src={preview} size={80} alt="Profile preview" className="h-full w-full" /> : <UserRound size={32}/>}
             </div>
             <div>
               <p className="font-semibold text-[#172033]">Profile picture</p>
               <p className="mt-1 text-xs text-[#718096]">PNG or JPG · Maximum 5 MB. Anyone with the image link can view it.</p>
-              <div className="mt-3 flex gap-2">
+              <div className="mt-3 flex flex-wrap gap-2">
                 <button type="button" onClick={() => fileRef.current?.click()} className="inline-flex items-center gap-2 rounded-xl border border-[#d7e3f2] bg-[#f7faff] px-3 py-2 text-sm font-semibold text-[#24518e] hover:bg-[#edf4ff]"><Camera size={15}/> Upload image</button>
                 {preview && <button type="button" onClick={() => { setPreview(""); setAvatarDataUrl(null); if (fileRef.current) fileRef.current.value = ""; }} className="rounded-xl px-3 py-2 text-sm font-medium text-[#64748b] hover:bg-[#f5f7fa]">Remove</button>}
               </div>
@@ -115,13 +107,13 @@ export default function AccountSettingsModal({ session, onClose }) {
 
           {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>}
 
-          <div className="flex justify-end gap-3 border-t border-[#edf1f6] pt-5">
+          <div className="flex flex-wrap justify-end gap-3 border-t border-[#edf1f6] pt-5">
             <button type="button" onClick={onClose} disabled={saving} className="rounded-xl border border-[#dce5f0] bg-white px-4 py-2.5 text-sm font-semibold text-[#526176] hover:bg-[#f8fafc]">Cancel</button>
             <button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-xl bg-[#176df3] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_10px_22px_rgba(23,109,243,0.2)] hover:bg-[#0f63e8] disabled:opacity-60"><Save size={16}/>{saving ? "Saving..." : "Save changes"}</button>
           </div>
         </form>
         {session?.user?.id && <DeleteAccount session={session} />}
       </section>
-    </div>
+    </HomeDialog>
   );
 }

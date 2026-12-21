@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import HomeDialog from "./HomeDialog";
+import { useState } from "react";
 import { CalendarPlus, Check, Clock3, Link2, Users, X } from "lucide-react";
 
 const BACKEND_URL = "";
@@ -11,12 +12,6 @@ export default function AddMeetingModal({ session, onClose, onSaved }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    const onKeyDown = (event) => event.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
 
   const lookup = async (event) => {
     event.preventDefault();
@@ -65,15 +60,15 @@ export default function AddMeetingModal({ session, onClose, onSaved }) {
   };
 
   return (
-    <div className="fixed inset-0 z-[100] grid place-items-center bg-[#132033]/28 p-5 backdrop-blur-[7px]" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <HomeDialog titleId="add-meeting-title" onClose={onClose} busy={busy}>
       <div className="w-full max-w-[500px] rounded-[28px] border border-[#e6ebf2] bg-white shadow-[0_30px_100px_rgba(22,38,66,0.22)]">
-        <div className="flex items-start justify-between px-7 pb-5 pt-6">
-          <div><h2 className="text-[23px] font-semibold tracking-[-0.03em] text-[#111827]">Add meeting</h2><p className="mt-1 text-[13px] text-[#778397]">Add someone&apos;s scheduled meeting to your calendar.</p></div>
-          <button onClick={onClose} className="grid h-9 w-9 place-items-center rounded-full text-[#738096] hover:bg-[#f3f6fa]" aria-label="Close"><X className="h-5 w-5" /></button>
+        <div className="flex items-start justify-between px-4 sm:px-7 pb-5 pt-6">
+          <div><h2 id="add-meeting-title" className="text-[23px] font-semibold tracking-[-0.03em] text-[#111827]">Add meeting</h2><p className="mt-1 text-[13px] text-[#778397]">Add someone&apos;s scheduled meeting to your calendar.</p></div>
+          <button onClick={onClose} className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[#738096] hover:bg-[#f3f6fa]" aria-label="Close"><X className="h-5 w-5" /></button>
         </div>
-        <div className="px-7 pb-7">
-          <form onSubmit={lookup} className="flex gap-2.5">
-            <div className="relative min-w-0 flex-1"><Link2 className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8b98a8]" /><input autoFocus value={roomId} onChange={(e) => setRoomId(e.target.value)} placeholder="Enter meeting code" className="h-13 w-full rounded-[14px] border border-[#dfe5ee] pl-11 pr-4 text-[14px] outline-none focus:border-[#2a77f4] focus:ring-4 focus:ring-[#2a77f4]/10" /></div>
+        <div className="px-4 sm:px-7 pb-7">
+          <form onSubmit={lookup} className="flex flex-col sm:flex-row gap-2.5">
+            <div className="relative min-w-0 flex-1"><Link2 className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8b98a8]" /><input data-initial-focus value={roomId} onChange={(e) => setRoomId(e.target.value)} placeholder="Enter meeting code" className="h-13 w-full rounded-[14px] border border-[#dfe5ee] pl-11 pr-4 text-[14px] outline-none focus:border-[#2a77f4] focus:ring-4 focus:ring-[#2a77f4]/10" /></div>
             <button disabled={busy} className="rounded-[14px] bg-[#176df3] px-5 text-[13px] font-semibold text-white disabled:opacity-60">{busy ? "Checking..." : "Find"}</button>
           </form>
 
@@ -86,6 +81,6 @@ export default function AddMeetingModal({ session, onClose, onSaved }) {
           {error && <p className="mt-4 rounded-[13px] bg-[#fff0f1] px-4 py-3 text-[13px] font-medium text-[#c53b4a]">{error}</p>}
         </div>
       </div>
-    </div>
+    </HomeDialog>
   );
 }

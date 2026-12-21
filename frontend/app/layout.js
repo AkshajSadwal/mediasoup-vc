@@ -1,6 +1,8 @@
 import "./globals.css";
 import AuthProvider from "@/components/auth/AuthProvider";
 
+export const viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
+
 export const metadata = {
   title: "Rauma",
   description: "Video meetings with scheduled rooms",

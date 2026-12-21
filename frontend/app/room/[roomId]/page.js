@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useMeetingOutput } from "@/components/room/DeviceSettings";
-import MeetingConfiguration, { emptyConfiguration } from "@/components/room/MeetingConfiguration";
+import MeetingConfiguration from "@/components/room/MeetingConfiguration";
 import TeamLinks from "@/components/room/TeamLinks";
 import RoomHeader from "@/components/room/RoomHeader";
 import VideoGrid, { MeetingAudio } from "@/components/room/VideoGrid";
@@ -42,9 +42,13 @@ function Countdown({ until, breakout, offset }) {
 
 export default function MeetingPage() {
   const { roomId: meetingId } = useParams();
-  const router = useRouter();
   const { data: session, status } = useSession();
   const userId = session?.user?.id;
+  return <Meeting key={JSON.stringify([meetingId, userId])} meetingId={meetingId} session={session} status={status} userId={userId} />;
+}
+
+function Meeting({ meetingId, userId, session, status }) {
+  const router = useRouter();
   const [message, setMessage] = useState("");
   const timeout = useRef(null);
   const notify = useCallback((text) => {
@@ -58,12 +62,10 @@ export default function MeetingPage() {
   const output = useMeetingOutput(userId, notify);
   const isHost = live?.role === "host";
   const isModerator = live?.role === "moderator";
-  const admission = useMeetingAdmission(meetingId, session?.backendToken, isHost, notify);
+  const admission = useMeetingAdmission(meetingId, session?.backendToken, isHost, isModerator, notify);
   const [panel, setPanel] = useState(null);
   const [draft, setDraft] = useState("");
   const [menu, setMenu] = useState(null);
-  const [pin, setPin] = useState(null);
-  const [page, setPage] = useState(0);
   const [localBoard, setLocalBoard] = useState(false);
   const [hideBoard, setHideBoard] = useState(false);
   const body = useRef(null);
@@ -72,6 +74,7 @@ export default function MeetingPage() {
 
   const openPanel = (name) => {
     if (!panel) priorFocus.current = document.activeElement;
+    setMenu(null);
     setPanel(name);
   };
   const closePanel = useCallback(() => {
@@ -83,7 +86,7 @@ export default function MeetingPage() {
   useEffect(() => {
     if (!panel) return;
     panelContainer.current?.querySelector("button")?.focus();
-    const escape = (event) => { if (event.key === "Escape") closePanel(); };
+    const escape = (event) => { if (event.key === "Escape" && !event.defaultPrevented) closePanel(); };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [panel, closePanel]);
@@ -91,7 +94,7 @@ export default function MeetingPage() {
   const roomToken = live?.roomToken ?? null;
   if (workspaceToken !== roomToken) {
     setWorkspaceToken(roomToken);
-    setDraft(""); setPin(null); setPage(0); setLocalBoard(false); setHideBoard(false);
+    setDraft(""); setMenu(null); setLocalBoard(false); setHideBoard(false);
   }
 
   const localName = call.self?.name || session?.user?.displayName || session?.user?.name || "You";
@@ -152,23 +155,26 @@ export default function MeetingPage() {
     ["Breakout rooms", () => openPanel("breakouts")],
   ];
   const end = live?.closingAt ?? (live?.roomId !== "main" || isHost ? live?.endsAt : null);
+  if (hideBoard && hideBoard !== live?.boardPresented) setHideBoard(false);
   const boardVisible = live && (localBoard || (live.boardPresented && !hideBoard));
-  const board = boardVisible && <Whiteboard live={live} userId={userId} action={action} close={() => { setLocalBoard(false); setHideBoard(true); }} />;
+  const board = boardVisible && <Whiteboard live={live} userId={userId} action={action} close={() => { setLocalBoard(false); setHideBoard(live.boardPresented || false); }} />;
 
   return <main className="meeting-shell">
     <RoomHeader roomName={meetingId} live={live} ready={Boolean(call.media)} participantCount={live ? people.length : 0}
       fileOffer={files.state?.phase === "offer"} onFile={() => openPanel("files")} onRecording={() => openPanel("recording")}
       onChat={() => openPanel("chat")} onPeople={() => openPanel("participants")} onInvite={invite} onCopyCode={copyCode} />
+    <div className="meeting-notices">
     {end && <Countdown key={end} until={end} offset={live.clockOffset} breakout={live.roomId !== "main"} />}
     {live?.notice && <p className="meeting-banner" role="status">Host notice · {live.notice.text}</p>}
     {live?.muted && <p className="meeting-banner">Speaking is restricted by the host or a moderator.</p>}
     {live?.captionProcessing && <p className="meeting-banner" role="status">Server captions active in this room</p>}
     {captions.status?.startsWith("Captions unavailable") && panel !== "captions" && <p className="meeting-banner"><button onClick={() => openPanel("captions")}>{captions.status}</button></p>}
     {recorder.output && panel !== "recording" && <p className="meeting-banner"><button onClick={() => openPanel("recording")}>Recording ready to save</button></p>}
+    </div>
     <div className="meeting-body" ref={body}>
-      <VideoGrid people={people} cameras={cameras} screen={localBoard && board ? null : display} board={board} pinned={people.some((person) => person.userId === pin) ? pin : null}
-        setPin={setPin} spotlight={live?.spotlight} activeSpeaker={call.activeSpeaker} onSpotlight={isHost || isModerator ? (id) => action("spotlight", { userId: id }) : null}
-        page={page} setPage={setPage} />
+      <VideoGrid key={roomToken} people={people} cameras={cameras} screen={localBoard && board ? null : display} board={board}
+        spotlight={live?.spotlight} activeSpeaker={call.activeSpeaker}
+        onSpotlight={isHost || isModerator ? (intent) => action("spotlight", intent) : null} />
       <MeetingAudio items={remoteAudio} sink={output.output} onSinkError={output.unavailable} />
       {captions.lines.length > 0 && <div className="meeting-indicator meeting-caption" aria-label="Meeting captions">
         {captions.lines.map(([id, line]) => <p key={id} data-caption-final={line.final}><strong>{line.name}</strong> {line.text}</p>)}
@@ -177,13 +183,13 @@ export default function MeetingPage() {
       {panel && <div className="contents" ref={panelContainer}>
         {corePanels.includes(panel) ? <MeetingPanel open tab={panel} onTabChange={setPanel} onClose={closePanel}
           participants={call.participants} messages={call.chat} draft={draft} setDraft={setDraft} onSendMessage={chat}
-          localPeerId={call.self?.peerId} localName={localName} localAvatarUrl={call.self?.avatarUrl}
+          localPeerId={call.self?.peerId} localAudioEnabled={call.audioEnabled} localName={localName} localAvatarUrl={call.self?.avatarUrl}
           isAdmin={isHost} isHost={isHost} isModerator={isModerator} onAttachment={() => setPanel("attach")}
-          canChat={live?.features.chat !== false} meetingConfiguration={isHost && panel === "settings" && <MeetingConfiguration
+          canChat={live?.features.chat !== false} meetingConfiguration={isHost && panel === "settings" && admission.configuration && <MeetingConfiguration
             key={(admission.configuration?.teams || []).map(({ id }) => id).join(",")}
-            initial={{ ...(admission.configuration || emptyConfiguration()), defaults: live.defaults, overrides: live.overrides }}
+            initial={{ ...admission.configuration, defaults: live.defaults, overrides: live.overrides }}
             participants={live.members} onSave={admission.saveConfiguration} />}
-          teamLinks={isHost && <TeamLinks key={meetingId} roomId={meetingId} configuration={admission.configuration} issueTeam={admission.issueTeam} />}
+          teamLinks={isHost && admission.configuration && <TeamLinks key={meetingId} roomId={meetingId} configuration={admission.configuration} issueTeam={admission.issueTeam} />}
           settingsError={admission.loadError} onRetrySettings={() => admission.refreshMeeting().catch((error) => notify(error.message))}
           pollCards={live?.polls.length > 0 && <Polls live={live} action={action} />}
           visibility={admission.meetingVisibility} onVisibilityChange={admission.changeVisibility}

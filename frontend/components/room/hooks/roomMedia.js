@@ -28,7 +28,8 @@ export class RoomMedia {
     this.device = new Device();
     this.producers = new Map();
     this.consumers = new Map();
-    this.pending = new Set();
+    this.pending = new Map();
+    this.publishing = new Map();
     this.closedProducers = new Set();
   }
 
@@ -63,9 +64,7 @@ export class RoomMedia {
 
   async load(rtpCapabilities) {
     await this.device.load({ routerRtpCapabilities: rtpCapabilities });
-    const [send, receive] = await Promise.all([this.transport(true), this.transport(false)]);
-    this.send = send;
-    this.receive = receive;
+    await Promise.all([this.transport(true), this.transport(false)]);
     return (await this.ask("getProducers")).producers;
   }
 
@@ -119,13 +118,31 @@ export class RoomMedia {
   }
 
   async produce(source, track) {
-    if (!track || this.closed || !this.send) return;
+    if (!track || this.closed || !this.send || track.readyState === "ended") return;
+    while (this.publishing.has(source)) await this.publishing.get(source).catch(() => undefined);
+    if (this.closed || track.readyState === "ended") return;
+    const existing = this.producers.get(source);
+    if (existing && !existing.closed) {
+      if (existing.track !== track) await existing.replaceTrack({ track });
+      return existing;
+    }
+    const creating = this.createProducer(source, track);
+    this.publishing.set(source, creating);
+    try { return await creating; }
+    finally { this.publishing.delete(source); }
+  }
+
+  async createProducer(source, track) {
     const producer = await this.send.produce({
       ...(source === "camera" ? cameraOptions : {}),
       track, stopTracks: false, disableTrackOnPause: false, appData: { source },
     });
     if (this.closed) return producer.close();
     this.producers.set(source, producer);
+    if (track.readyState === "ended") {
+      await this.stopSource(source);
+      return;
+    }
     return producer;
   }
 
@@ -139,33 +156,43 @@ export class RoomMedia {
 
   async subscribe({ producerId, peerId, source }) {
     if (this.closed || !this.receive || this.pending.has(producerId) || this.consumers.has(producerId) || this.closedProducers.has(producerId)) return;
-    this.pending.add(producerId);
+    this.pending.set(producerId, peerId);
+    let serverConsumerId;
     try {
       const { params } = await this.ask("consume", {
         remoteProducerId: producerId, rtpCapabilities: this.device.rtpCapabilities,
         serverConsumerTransportId: this.receive.id,
       });
+      serverConsumerId = params.serverConsumerId;
       if (this.closed || this.closedProducers.has(producerId)) return;
       const consumer = await this.receive.consume(params);
       if (this.closed || this.closedProducers.has(producerId)) return consumer.close();
       this.consumers.set(producerId, { consumer, peerId, source: params.source || source,
         producerId, stream: new MediaStream([consumer.track]) });
       await this.ask("consumer-resume", { serverConsumerId: params.serverConsumerId });
-      if (!this.closed) this.update([...this.consumers.values()]);
+      if (!this.closed && this.consumers.has(producerId)) this.update([...this.consumers.values()]);
     } catch (error) {
-      this.remove(producerId);
-      if (!this.closed) console.warn("Media subscription failed", error.message);
+      if (!this.closed && !this.closedProducers.has(producerId)) {
+        if (serverConsumerId) void this.ask("consumer-close", { serverConsumerId }).catch(() => undefined);
+        this.consumers.get(producerId)?.consumer.close();
+        if (this.consumers.delete(producerId)) this.update([...this.consumers.values()]);
+        console.warn("Media subscription failed", error.message);
+      }
     } finally {
       this.pending.delete(producerId);
     }
+  }
+
+  removePeer(peerId) {
+    for (const [id, owner] of this.pending) if (owner === peerId) this.remove(id);
+    for (const item of this.consumers.values()) if (item.peerId === peerId) this.remove(item.producerId);
   }
 
   remove(producerId) {
     this.closedProducers.add(producerId);
     if (this.closedProducers.size > 256) this.closedProducers.delete(this.closedProducers.values().next().value);
     this.consumers.get(producerId)?.consumer.close();
-    this.consumers.delete(producerId);
-    if (!this.closed) this.update([...this.consumers.values()]);
+    if (this.consumers.delete(producerId) && !this.closed) this.update([...this.consumers.values()]);
   }
 
   close() {
@@ -176,6 +203,7 @@ export class RoomMedia {
     this.consumers.clear();
     this.producers.clear();
     this.pending.clear();
+    this.publishing.clear();
     this.closedProducers.clear();
   }
 }

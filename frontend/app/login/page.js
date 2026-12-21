@@ -1,28 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { getProviders, signIn } from "next-auth/react";
+import { getSafeCallbackUrl, useGoogleAvailable } from "@/components/auth/useSignIn";
+import { useState } from "react";
+import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, Globe } from "lucide-react";
 import AuthScaffold from "@/components/auth/AuthScaffold";
 
-function getSafeCallbackUrl() {
-  if (typeof window === "undefined") return "/";
-  const value = new URLSearchParams(window.location.search).get("callbackUrl");
-  return value && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value : "/";
-}
-
 export default function LoginPage() {
   const router = useRouter();
-  const [googleEnabled, setGoogleEnabled] = useState(false);
+  const googleEnabled = useGoogleAvailable();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => { getProviders().then((providers) => setGoogleEnabled(Boolean(providers?.google))).catch(() => setGoogleEnabled(false)); }, []);
 
   const submit = async (event) => {
     event.preventDefault(); setLoading(true); setError("");

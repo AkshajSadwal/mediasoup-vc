@@ -121,7 +121,9 @@ export class BackgroundPipeline {
       }
       try {
         if (raw?.readyState === "live") await this.replace(raw, raw);
-        if (valid()) this.notify("Camera effects stopped. Check camera access or WebGL support, then retry in Camera settings.");
+        if (valid()) this.notify(/fetch|network|load.*module/i.test(error?.message)
+          ? "Camera effects could not load. Check your connection and access to jsDelivr and Google Cloud Storage, then retry."
+          : "Camera effects stopped. Check camera access or WebGL support, then retry in Camera settings.");
       } catch {
         if (valid()) this.notify("Camera effects stopped. Open Camera settings and select a working camera.");
       } finally {

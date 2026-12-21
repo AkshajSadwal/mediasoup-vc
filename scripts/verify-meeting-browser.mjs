@@ -39,6 +39,8 @@ const wait = async (condition, time = 10000) => {
     await sleep(100);
   }
 };
+const viewports = [[320, 568], [360, 800], [390, 844], [430, 932], [568, 320], [640, 360], [768, 1024],
+  [1024, 768], [1180, 480], [1366, 768], [1920, 1080], [2560, 1080], [2560, 1440], [3440, 1440], [3840, 2160]];
 const frontend = "http://localhost:3300";
 const backend = "http://localhost:4400";
 const roomId = "browser-verification-" + Date.now();
@@ -59,7 +61,7 @@ const http = createServer(async (req, res) => {
     } catch { return res.writeHead(400).end(); }
   }
   if (req.url === "/speech.wav" && fixture) return res.writeHead(200, { "Content-Type": "audio/wav" }).end(fixture);
-  if (req.url === "/api/meetings/" + roomId) return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ open: true }));
+  if (req.url === "/api/meetings/" + roomId) return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ open: true, configuration: publicConfiguration() }));
   res.writeHead(404).end();
 });
 const io = new Server(http, { cors: { origin: frontend } });
@@ -143,6 +145,7 @@ try {
         return stream;
       };
       media.getUserMedia = async (constraints) => {
+        if (sessionStorage.getItem("qaDenyCapture")) throw new DOMException("Denied", "NotAllowedError");
         const tracks = constraints.video ? video(constraints.video?.deviceId?.exact).getTracks() : [];
         if (constraints.audio) {
           const audio = new AudioContext();
@@ -189,11 +192,79 @@ try {
   const since = performance.now();
   const host = await open(0);
   const others = [];
-  for (let index = 1; index < clientCount; index++) others.push(await open(index));
+  async function gridAt(count) {
+    await wait(async () => (await host.locator(".meeting-cell").count()) === count);
+    for (const [width, height] of [[320, 568], [768, 1024], [1366, 768], [3440, 1440]]) {
+      await host.setViewportSize({ width, height });
+      const sizes = await host.locator(".meeting-grid .meeting-tile:visible").evaluateAll(tiles =>
+        tiles.map(tile => [tile.offsetWidth, tile.offsetHeight]));
+      assert.equal(sizes.length, width === 320 ? Math.min(4, count) : count, JSON.stringify({ count, width, sizes }));
+      assert.ok(sizes.every(([w,h]) => w >= 92 && h >= 60), JSON.stringify({ count, width, sizes }));
+    }
+    await host.setViewportSize({ width: 1366, height: 768 });
+    report("Verified grid with " + count + " participants.");
+  }
+  const capacity = process.env.RAUMA_CAPACITY_ONLY === "1";
+  if (capacity) await gridAt(1);
+  for (let index = 1; index < clientCount; index++) {
+    others.push(await open(index));
+    if (capacity && [2, 4, 8, 10].includes(index + 1)) await gridAt(index + 1);
+  }
   const viewer = others[0];
   const pages = [host, ...others];
-  const report = (message) => process.stdout.write(message + "\n");
+  function report(message) { process.stdout.write(message + "\n"); }
+  async function checkPages() {
+    const page = await host.context().newPage();
+    await page.route("**/api/meetings", route => route.fulfill({ json: [] }));
+    await page.route("**/api/meetings/fixture", route => route.fulfill({
+      json: { roomId: "fixture", visibility: "private", open: false, canJoin: false, requestStatus: "pending" },
+    }));
+    const check = async (label, sizes = viewports) => {
+      for (const [width, height] of sizes) {
+        await page.setViewportSize({ width, height });
+        const overflow = await page.evaluate(() => {
+          const container = document.querySelector("dialog[open]") || document.documentElement;
+          const buttons = [...container.querySelectorAll("button, input:not([type=hidden]), select, a")];
+          return { excess: container.scrollWidth - container.clientWidth, outside: buttons.filter(b => {
+            const r = b.getBoundingClientRect();
+            return r.width && !b.closest('[aria-hidden=true]') && (r.x < -1 || r.right > innerWidth + 1);
+          }).map(b => b.title || b.innerText?.slice(0, 25) || b.tagName) };
+        });
+        assert.ok(overflow.excess <= 1 && !overflow.outside.length, JSON.stringify({ label, width, height, overflow }));
+      }
+    };
+    for (const [route, selector] of [["/calendar", "button[aria-pressed]"], ["/schedule", "input[type=datetime-local]"],
+      ["/waiting/fixture", "h1"], ["/config-meeting", ".config-form"], ["/", "[title='Open account menu']"]]) {
+      await page.goto(frontend + route);
+      await page.locator(selector).first().waitFor({ timeout: 12000 });
+      await check(route);
+      report(route + " at " + viewports.length + " sizes");
+    }
+    await page.setViewportSize({ width: 320, height: 568 });
+    const closeDialog = async () => {
+      await page.locator("dialog[open]").waitFor();
+      await check("dialog", [[320, 568], [568, 320], [390, 844]]);
+      await page.keyboard.press("Escape");
+      await page.locator("dialog").waitFor({ state: "detached" });
+    };
+    await page.getByRole("button", { name: "Start a meeting" }).first().click();
+    await closeDialog();
+    await page.getByRole("button", { name: "Join with a code" }).first().click();
+    await closeDialog();
+    await page.getByTitle("Open account menu").click();
+    await page.getByText("Account settings", { exact: true }).click();
+    await closeDialog();
+    await page.route("**/api/auth/session", route => route.fulfill({ json: {} }));
+    for (const route of ["/login", "/signup", "/"]) {
+      await page.goto(frontend + route);
+      await page.locator(route === "/" ? "[aria-label='Rauma home']" : "input").first().waitFor();
+      await check("signed out " + route);
+    }
+    report("Account and meeting dialogs, signed-out home, login and signup passed.");
+    await page.close();
+  }
   async function verify() {
+    if (process.env.RAUMA_PAGES_ONLY === "1") return checkPages();
     try {
       await wait(() => getProducers().filter(({ source }) => source === "camera").length === clientCount, 20_000);
     } catch (error) {
@@ -283,6 +354,89 @@ try {
       await host.getByRole("checkbox", { name: "Allow server transcription of my microphone in this room" }).check();
       await host.getByRole("button", { name: "Close meeting panel" }).click();
     }
+    const viewerMetrics = () => viewer.evaluate(() => ({
+      requests: performance.getEntriesByType("resource").filter((entry) => entry.name.includes("/api/meetings/")).length,
+      videos: document.querySelectorAll(".meeting-tile video").length,
+      audio: document.querySelectorAll("audio").length,
+    }));
+    report("Initial viewer metrics " + JSON.stringify(await viewerMetrics()));
+    async function verifyLayout() {
+      const initial = await viewerMetrics();
+      await viewer.evaluate(() => {
+        window.initialMedia = [...document.querySelectorAll(".meeting-tile video, audio")].map(node => [node, node.srcObject]);
+      });
+      const stage = (page) => page.locator(".meeting-stage .meeting-tile");
+      const staged = (page, name) => wait(async () => (await stage(page).first().getAttribute("data-name"))?.includes(name));
+      const toggle = (page, label) => page.getByRole("button", { name: label }).click({ timeout: 6000 });
+      await toggle(viewer, /^Pin .*you/);
+      await staged(viewer, "Browser 1");
+      assert.equal(await stage(host).count(), 0);
+      await toggle(host, /^Spotlight for this room .*Browser 0/);
+      await staged(host, "Browser 0");
+      await staged(viewer, "Browser 1");
+      await toggle(viewer, "Return to spotlight");
+      await staged(viewer, "Browser 0");
+      const size = await stage(viewer).boundingBox();
+      assert.ok(size.height > 300 && size.width > 400, JSON.stringify(size));
+      await toggle(host, /^Remove spotlight/);
+      await stage(viewer).waitFor({ state: "detached" });
+      for (const [page, selector] of [[viewer, "[aria-label^=Pin]"], [host, "[aria-label^=Spotlight]"]]) {
+        await page.locator(selector).first().evaluate(button => { for (let i = 0; i < 6; i++) button.click(); });
+      }
+      await viewer.setViewportSize({ width: 320, height: 568 });
+      await sleep(5200);
+      for (const page of [viewer, host]) assert.equal(await stage(page).count(), 0);
+      assert.ok(await viewer.evaluate(() => window.initialMedia.every(([node, stream]) =>
+        node.isConnected && node.srcObject === stream && !node.paused && node.readyState >= 2)));
+      const after = await viewerMetrics();
+      assert.deepEqual(after, initial);
+      const sizes = await viewer.locator(".meeting-toolbar button:visible").evaluateAll(buttons => buttons.map(b => [b.offsetWidth, b.offsetHeight]));
+      assert.ok(sizes.length >= 8 && sizes.every(([w, h]) => w >= 44 && h >= 44), JSON.stringify(sizes));
+      report("Pin, rapid toggles, spotlight, return and stable media passed. Viewer after 5s " + JSON.stringify(after) + ", controls " + JSON.stringify(sizes));
+      await viewer.setViewportSize({ width: 1366, height: 768 });
+    }
+    if (process.env.RAUMA_LAYOUT_ONLY === "1") {
+      await verifyLayout();
+      await host.setViewportSize({ width: 320, height: 568 });
+      await host.getByRole("button", { name: "Open chat" }).click();
+      const panel = host.locator(".meeting-panel");
+      for (const name of ["Chat", "Participants", "Settings"]) {
+        await panel.getByRole("button", { name, exact: true }).click();
+        if (name === "Settings") await panel.getByText("Participant defaults", { exact: true }).click();
+        assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+          [...el.querySelectorAll("button, select, input")].every(b => b.getBoundingClientRect().right <= innerWidth + 1)), name);
+      }
+      await host.keyboard.press("Escape");
+      await host.setViewportSize({ width: 1366, height: 768 });
+      await viewer.getByRole("button", { name: /^Pin .*you/ }).click();
+      const before = [...namespace.sockets.values()].find(socket => socket.user.id === "Browser 1");
+      before.conn.close();
+      await wait(() => [...namespace.sockets.values()].some(socket =>
+        socket.user.id === "Browser 1" && socket.id !== before.id), 15000);
+      await wait(async () => await playing(host) && await playing(viewer) &&
+        getTransports().length === clientCount * 2 && (await viewer.locator("audio").count()) === clientCount - 1, 30000);
+      assert.equal(await viewer.locator(".meeting-stage").count(), 0);
+      report("320px chat, participant and host panels fit. Transport reconnect cleared pin and recovered video and audio subscriptions.");
+      await viewer.evaluate(() => sessionStorage.setItem("qaDenyCapture", "1"));
+      await viewer.reload();
+      await viewer.getByRole("button", { name: "Unmute microphone", exact: true }).waitFor();
+      await viewer.getByRole("button", { name: "Turn camera on", exact: true }).waitFor();
+      await wait(async () => await viewer.evaluate(() => [...document.querySelectorAll("video")].some(v => v.videoWidth && !v.paused)) &&
+        getProducers().length === (clientCount - 1) * 2);
+      report("Denied capture left both inputs off and remote playback active.");
+      // Fail the producer-list request after both WebRTC transports are allocated.
+      namespace.once("connection", (socket) => {
+        socket.use(([event, , ack], next) => {
+          if (event === "getProducers") ack({ error: "Fixture setup failure." });
+          else next();
+        });
+      });
+      await viewer.reload();
+      await viewer.getByText(/Fixture setup failure/).waitFor();
+      await wait(() => namespace.sockets.size === clientCount - 1 && getTransports().length === (clientCount - 1) * 2);
+      report("Failed setup released the peer and both transports.");
+      return;
+    }
     if (process.env.RAUMA_CAPACITY_ONLY === "1") {
       const connections = (page) => page.evaluate(async () => {
         const reports = await Promise.all(window.qaPeerConnections.map((entry) => entry.getStats()));
@@ -295,6 +449,27 @@ try {
       const final = await worker.getResourceUsage();
       report("All " + clientCount + " clients decoded all " + (clientCount - 1) + " incoming cameras. Five-second native worker CPU time " +
         (final.ru_utime + final.ru_stime - loads.ru_utime - loads.ru_stime) + " ms.");
+      report("Node harness RSS " + Math.round(process.memoryUsage().rss / 1048576) + " MiB.");
+      if (clientCount === 10) {
+        await host.setViewportSize({ width: 320, height: 568 });
+        const nextPage = host.getByRole("button", { name: "Next", exact: true });
+        await nextPage.click();
+        await nextPage.click();
+        assert.equal(await host.locator(".meeting-grid .meeting-cell:visible").count(), 2);
+        await host.getByRole("button", { name: "Pin Browser 9", exact: true }).click();
+        await host.getByRole("button", { name: /Spotlight for this room .*Browser 9/ }).click();
+        await viewer.locator('.meeting-stage [data-name="Browser 9"]').waitFor();
+        await pages[9].close();
+        await wait(async () => (await viewer.locator(".meeting-stage").count()) === 0);
+        await pages[8].close();
+        await host.getByText("2 / 2", { exact: true }).waitFor();
+        const back = await open(9);
+        await wait(async () => (await connections(back)) === 8, 30000);
+        await host.getByText("2 / 3", { exact: true }).waitFor();
+        assert.equal(await host.locator(".meeting-stage").count(), 0);
+        assert.equal(await host.locator("audio").count(), 8);
+        report("Departure, pagination clamp and same-account rejoin passed without stale pin or spotlight.");
+      }
       if (process.env.RAUMA_LOCAL_PROCESSING === "1" && fixture) {
         await host.evaluate(() => window.qaStopSpeech());
         await speakerConsent();
@@ -318,6 +493,7 @@ try {
     }
     const close = (page) => page.getByRole("button", { name: "Close meeting panel" }).click();
     if (process.env.RAUMA_PROCESSING_ONLY !== "1") {
+      await verifyLayout();
       const files = async (page) => {
         await page.getByRole("button", { name: "Open chat", exact: true }).click();
         await page.getByRole("button", { name: "Attach poll, vote or file" }).click();
@@ -325,6 +501,15 @@ try {
       };
       await tools(viewer, "Camera background");
       assert.equal(await viewer.getByRole("button", { name: "Blur background" }).isDisabled(), true);
+      if (process.env.RAUMA_LOCAL_PROCESSING !== "1") {
+        await viewer.route("https://cdn.jsdelivr.net/**/vision_bundle.mjs", route => route.abort("failed"), { times: 1 });
+        await viewer.getByLabel("Allow these downloads for camera effects").check();
+        await viewer.getByRole("button", { name: "Blur background" }).click();
+        await viewer.getByText(/Camera effects could not load/).waitFor({ timeout: 5000 });
+        assert.equal(await viewer.getByRole("button", { name: "Raw camera" }).getAttribute("aria-pressed"), "true");
+        assert.ok(await playing(host) && await playing(viewer));
+        report("Injected unavailable camera assets restored raw playback and displayed recovery instructions.");
+      }
       const backgroundFile = viewer.locator(".meeting-tool input[type=file]");
       const uploadImage = (name, size) => backgroundFile.evaluate(async (input, { name, size }) => {
         const canvas = document.createElement("canvas");
@@ -342,14 +527,23 @@ try {
         await viewer.getByRole("button", { name: "background-" + index + ".png" }).waitFor();
       }
       assert.equal(await backgroundFile.isDisabled(), true);
+      const preview = viewer.locator('.meeting-tool span[style*="blob:"]').first();
+      const previewUrl = await preview.evaluate(async (node) => {
+        const image = new Image();
+        image.src = node.style.backgroundImage.split('"')[1];
+        await image.decode();
+        return image.src;
+      });
       await viewer.getByRole("button", { name: "Delete", exact: true }).first().click();
       await wait(() => backgroundFile.isEnabled());
+      await wait(() => viewer.evaluate(url => ![...document.querySelectorAll(".meeting-tool span")]
+        .some(node => node.style.backgroundImage.includes(url)), previewUrl));
       await uploadImage("replacement.png", 0);
       await viewer.getByRole("button", { name: "replacement.png" }).waitFor();
       report("Backgrounds accepted a 10,000,000-byte PNG, rejected one extra byte, and required deletion before a sixth image.");
       await close(viewer);
 
-      for (const [width, height] of [[360, 740], [390, 844], [768, 1024], [1366, 768], [2560, 1080]]) {
+      for (const [width, height] of viewports) {
         await viewer.setViewportSize({ width, height });
         for (const panel of [false, true]) {
           if (panel) await tools(viewer, "Permissions");
@@ -365,13 +559,18 @@ try {
           if (panel) await close(viewer);
         }
       }
-      report("Viewport and 44px primary-control checks passed at 360, 390, 768, 1366 and 2560 px.");
+      report("Viewport and 44px primary-control checks passed at " + viewports.length + " sizes with and without panel.");
+      const cdp = await viewer.context().newCDPSession(viewer);
+      await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1.5 });
+      assert.ok(await viewer.evaluate(() => window.visualViewport.scale > 1.45));
+      await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+      await cdp.detach();
       await viewer.setViewportSize({ width: 360, height: 740 });
       await viewer.getByRole("button", { name: "Microphone settings", exact: true }).click();
       await viewer.getByLabel("Microphone input", { exact: true }).selectOption("mic-2");
       await wait(() => viewer.evaluate(() => window.qaDeviceTracks.some(({ track, selected }) => selected === "mic-2" && !track.enabled)));
       assert.ok(await viewer.getByRole("button", { name: "Unmute microphone", exact: true }).isVisible());
-      assert.ok(await viewer.evaluate(() => window.qaDeviceTracks.find(({ track }) => track.kind === "audio").track.readyState === "ended"));
+      await wait(() => viewer.evaluate(() => window.qaDeviceTracks.find(({ track }) => track.kind === "audio").track.readyState === "ended"));
       await viewer.getByLabel("Speaker output", { exact: true }).selectOption("speaker-1");
       await wait(() => viewer.locator('audio[data-qa-sink="speaker-1"]').count().then((count) => count > 0));
       await viewer.getByRole("button", { name: "Play speaker test" }).click();
@@ -380,7 +579,7 @@ try {
       await viewer.getByRole("button", { name: "Camera settings", exact: true }).click();
       await viewer.getByLabel("Camera", { exact: true }).selectOption("camera-2");
       await wait(() => viewer.evaluate(() => window.qaDeviceTracks.some(({ track, selected }) => selected === "camera-2" && track.enabled)));
-      assert.ok(await viewer.evaluate(() => window.qaDeviceTracks.find(({ track }) => track.kind === "video").track.readyState === "ended"));
+      await wait(() => viewer.evaluate(() => window.qaDeviceTracks.find(({ track }) => track.kind === "video").track.readyState === "ended"));
       assert.equal(await viewer.evaluate(() => document.documentElement.scrollWidth), 360);
       await viewer.keyboard.press("Escape");
       await viewer.setViewportSize({ width: 1366, height: 768 });
@@ -410,15 +609,26 @@ try {
       await viewer.keyboard.press("Escape");
       await wait(() => viewer.evaluate(() => document.activeElement.getAttribute("aria-label") === "More tools"));
 
+      await viewer.getByRole("button", { name: /^Pin .*you/ }).click();
       await host.getByRole("button", { name: "Share screen", exact: true }).click();
-      await viewer.getByText(/Sharing screen/).first().waitFor();
+      await viewer.locator(".meeting-stage .meeting-tile--presentation").waitFor();
       assert.equal(getProducers().filter(({ source }) => source === "camera").length, clientCount);
+      await tools(host, "Screen sharing");
+      await host.evaluate(() => {
+        navigator.mediaDevices.getDisplayMedia = async () => { throw new DOMException("Cancelled", "NotAllowedError"); };
+      });
+      await host.getByRole("button", { name: "Change shared source" }).click();
+      await close(host);
+      assert.equal(getProducers().filter(({ source }) => source === "screen-video").length, 1);
+      assert.equal(await host.evaluate(() => window.testPresentation.getVideoTracks()[0].readyState), "live");
       await host.evaluate(() => {
         const track = window.testPresentation.getVideoTracks()[0];
         track.stop();
         track.dispatchEvent(new Event("ended"));
       });
       await wait(() => !getProducers().some(({ source }) => source === "screen-video"));
+      await viewer.locator('.meeting-stage [data-name*="(you)"]').waitFor();
+      await viewer.getByRole("button", { name: /^Unpin / }).click();
       report("Injected browser Stop Sharing ended the presentation while all cameras remained published.");
 
       const chooseFile = (page, name, size) => page.locator("input[type=file]").evaluate((element, { name, size }) => {

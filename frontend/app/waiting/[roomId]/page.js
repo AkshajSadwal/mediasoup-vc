@@ -25,40 +25,36 @@ export default function WaitingRoomPage() {
   }, [sessionStatus, router, roomId]);
 
   useEffect(() => {
-    if (!roomId || sessionStatus === "loading") return;
-    let cancelled = false;
+    if (!roomId || sessionStatus !== "authenticated" || !session?.backendToken) return;
+    const controller = new AbortController();
     let timer;
 
     const load = async () => {
       try {
         const response = await fetch(`${BACKEND_URL}/api/meetings/${roomId}`, {
-          headers: session?.backendToken
-            ? { Authorization: `Bearer ${session.backendToken}` }
-            : undefined,
+          headers: { Authorization: `Bearer ${session.backendToken}` },
+          signal: controller.signal, cache: "no-store",
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Meeting not found.");
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setMeeting(data);
         if (data.open && data.canJoin) {
           router.replace(`/room/${roomId}`);
           return;
         }
         if (data.visibility === "private" && !data.isHost) {
-          const accessResponse = await fetch(`${BACKEND_URL}/api/meetings/${roomId}/access`, { headers: { Authorization: `Bearer ${session.backendToken}` } });
-          const access = await accessResponse.json();
-          if (data.open && access.canJoin) { router.replace(`/room/${roomId}`); return; }
-          setRequestStatus((prior) => access.requestStatus || (access.canJoin ? "approved" : null) || prior || "not_requested");
+          setRequestStatus(data.canJoin ? "approved" : data.requestStatus || "not_requested");
         }
       } catch (err) {
-        if (!cancelled) setError(err.message);
+        if (!controller.signal.aborted) setError(err.message);
       }
-      timer = window.setTimeout(load, 2000);
+      if (!controller.signal.aborted) timer = window.setTimeout(load, 2000);
     };
 
     load();
     return () => {
-      cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [roomId, router, session?.backendToken, session?.user?.id, sessionStatus]);
@@ -81,7 +77,7 @@ export default function WaitingRoomPage() {
       const response = await fetch(`${BACKEND_URL}/api/meetings/${roomId}/request-access`, { method: "POST", headers: { Authorization: `Bearer ${session.backendToken}` } });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not request access.");
-      if (data.canJoin) router.replace(`/room/${roomId}`);
+      if (data.canJoin && meeting.open) router.replace(`/room/${roomId}`);
       else setRequestStatus(data.requestStatus || "pending");
     } catch (err) { setError(err.message); }
     finally { setRequesting(false); }

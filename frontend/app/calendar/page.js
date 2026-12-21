@@ -34,18 +34,18 @@ function Calendar({ initialDate }) {
   useEffect(() => { if (status === "unauthenticated") router.replace("/login?callbackUrl=/calendar"); }, [status, router]);
   useEffect(() => {
     if (status !== "authenticated" || !session?.backendToken) return;
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       setLoading(true);
       try {
-        const response = await fetch(`${BACKEND_URL}/api/meetings`, { headers: { Authorization: `Bearer ${session.backendToken}` }, cache: "no-store" });
+        const response = await fetch(`${BACKEND_URL}/api/meetings`, { headers: { Authorization: `Bearer ${session.backendToken}` }, cache: "no-store", signal: controller.signal });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Could not load your calendar.");
-        if (!cancelled) { setMeetings(Array.isArray(data) ? data : []); setError(""); }
-      } catch (failure) { if (!cancelled) setError(failure.message || "Could not load meetings."); }
-      finally { if (!cancelled) setLoading(false); }
+        if (!controller.signal.aborted) { setMeetings(Array.isArray(data) ? data : []); setError(""); }
+      } catch (failure) { if (!controller.signal.aborted) setError(failure.message || "Could not load meetings."); }
+      finally { if (!controller.signal.aborted) setLoading(false); }
     })();
-    return () => { cancelled = true; };
+    return () => { controller.abort(); };
   }, [status, session?.backendToken]);
 
   const visible = useMemo(() => meetings.filter((meeting) => {
@@ -80,18 +80,18 @@ function Calendar({ initialDate }) {
       <div className="mt-7 grid gap-5 xl:grid-cols-[minmax(0,1fr)_310px]">
         <section className="min-w-0 overflow-hidden rounded-[24px] border border-[#e2e7f2] bg-white shadow-[0_16px_50px_rgba(35,51,99,.055)]">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#edf0f6] px-5 py-5 sm:px-6"><div><p className="text-[10px] font-bold uppercase tracking-[.14em] text-[#8c98af]">Your schedule</p><h2 className="text-[24px] font-bold tracking-[-.04em]">{month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</h2></div><div className="flex items-center gap-2"><button onClick={() => { const today = new Date(); setMonth(startOfMonth(today)); setSelected(today); }} className="min-h-10 rounded-xl border border-[#e2e7f1] px-4 text-[12px] font-bold text-[#5b6b87] hover:bg-[#f5f7ff]">Today</button><button onClick={() => chooseMonth(-1)} title="Previous month" aria-label="Previous month" className="grid h-10 w-10 place-items-center rounded-xl border border-[#e2e7f1] hover:bg-[#f5f7ff]"><ChevronLeft size={18}/></button><button onClick={() => chooseMonth(1)} title="Next month" aria-label="Next month" className="grid h-10 w-10 place-items-center rounded-xl border border-[#e2e7f1] hover:bg-[#f5f7ff]"><ChevronRight size={18}/></button></div></div>
-          <div className="overflow-x-auto" aria-label="Calendar grid; scroll horizontally on a small screen"><div className="min-w-[650px]">
+          <div aria-label="Calendar grid"><div className="min-w-0">
             <div className="grid grid-cols-7 border-b border-[#edf0f6] bg-[#f8faff]">{weekDays.map((day) => <div key={day} className="py-3 text-center text-[11px] font-bold uppercase tracking-[.08em] text-[#8290a9]">{day}</div>)}</div>
             <div className="grid grid-cols-7">{days.map((day, index) => {
               const entries = day ? visible.filter((meeting) => sameDay(new Date(meeting.scheduledAt), day)) : [];
               const isToday = day && sameDay(day, new Date());
               const isSelected = day && sameDay(day, selected);
-              return <div key={day ? day.toISOString() : `empty-${index}`} className={`min-h-[115px] border-b border-r border-[#edf0f6] p-1.5 sm:p-2 ${day ? "bg-white" : "bg-[#fafbfe]"} ${isSelected ? "!bg-[#f2f5ff]" : ""}`}>
-                {day && <><button aria-label={`Select ${formatDay(day)}`} aria-pressed={isSelected} onClick={() => setSelected(day)} className={`grid h-8 w-8 place-items-center rounded-full text-[12px] font-bold ${isToday ? "bg-[#526bf6] text-white" : isSelected ? "bg-[#dfe5ff] text-[#526bf6]" : "text-[#62718b] hover:bg-[#eef2ff]"}`}>{day.getDate()}</button><div className="mt-2 space-y-1">{entries.slice(0, 2).map((meeting) => <button key={meeting.roomId} onClick={() => openMeeting(meeting)} title={meeting.title} className="block w-full truncate rounded-[7px] border-l-[3px] border-[#647bff] bg-[#e9eeff] px-1.5 py-1.5 text-left text-[10px] font-semibold text-[#4558ae] hover:bg-[#dae3ff]">{meeting.title}</button>)}{entries.length > 2 && <button onClick={() => setSelected(day)} className="px-1 text-[10px] font-bold text-[#6475b4]">+{entries.length - 2} more</button>}</div></>}
+              return <div key={day ? day.toISOString() : `empty-${index}`} className={`min-w-0 sm:min-h-[115px] border-b border-r border-[#edf0f6] sm:p-2 ${day ? "bg-white" : "bg-[#fafbfe]"} ${isSelected ? "!bg-[#f2f5ff]" : ""}`}>
+                {day && <><button aria-label={`Select ${formatDay(day)}`} aria-pressed={isSelected} onClick={() => setSelected(day)} className={`grid h-11 w-full sm:w-11 place-items-center rounded-full text-[12px] font-bold ${isToday ? "bg-[#526bf6] text-white" : isSelected ? "bg-[#dfe5ff] text-[#526bf6]" : "text-[#62718b] hover:bg-[#eef2ff]"}`}>{day.getDate()}{entries.length > 0 && <span className="text-[10px] sm:hidden">{entries.length} event{entries.length > 1 ? "s" : ""}</span>}</button><div className="mt-2 hidden space-y-1 sm:block">{entries.slice(0, 2).map((meeting) => <button key={meeting.roomId} onClick={() => openMeeting(meeting)} title={meeting.title} className="block w-full truncate rounded-[7px] border-l-[3px] border-[#647bff] bg-[#e9eeff] px-1.5 py-1.5 text-left text-[10px] font-semibold text-[#4558ae] hover:bg-[#dae3ff]">{meeting.title}</button>)}{entries.length > 2 && <button onClick={() => setSelected(day)} className="px-1 text-[10px] font-bold text-[#6475b4]">+{entries.length - 2} more</button>}</div></>}
               </div>;
             })}</div>
           </div></div>
-          <p className="border-t border-[#edf0f6] px-5 py-3 text-[11px] text-[#98a2b5] sm:hidden">Scroll sideways to see the full calendar.</p>
+          <p className="border-t border-[#edf0f6] px-5 py-3 text-[11px] text-[#98a2b5] sm:hidden">Choose a day to see its meetings below.</p>
         </section>
         <aside className="flex flex-col gap-5">
           <section className="rounded-[24px] border border-[#e2e7f2] bg-white p-6 shadow-[0_16px_50px_rgba(35,51,99,.055)]"><div className="flex items-center gap-2 text-[#526bf6]"><CalendarDays size={18}/><span className="text-[11px] font-bold uppercase tracking-[.12em]">Selected day</span></div><h2 className="mt-3 text-[20px] font-bold tracking-[-.04em]">{formatDay(selected)}</h2><p className="mt-1 text-[12px] text-[#8a96a9]">{selectedMeetings.length ? `${selectedMeetings.length} meeting${selectedMeetings.length === 1 ? "" : "s"} planned` : "No meetings planned"}</p>

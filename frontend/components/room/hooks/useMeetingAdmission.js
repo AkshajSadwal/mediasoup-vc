@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 // HTTP requests go through the Next/Nginx same-origin API proxy, never an
 // absolute browser URL that may be mixed-content blocked or fail CORS.
-export function useMeetingAdmission(roomName, token, localIsHost, showMessage) {
+export function useMeetingAdmission(roomName, token, localIsHost, isModerator, showMessage) {
   const [meetingVisibility, setMeetingVisibility] = useState("public");
   const [configuration, setConfiguration] = useState(null);
   const [joinRequests, setJoinRequests] = useState([]);
   const [loadError, setLoadError] = useState("");
+  const revision = useRef(0);
   const meetingApi = useCallback(async (path, options = {}) => {
     let response;
     try {
@@ -20,11 +21,14 @@ export function useMeetingAdmission(roomName, token, localIsHost, showMessage) {
     }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `Meeting request failed (${response.status}).`);
+    if (options.method) revision.current++;
     return data;
   }, [roomName, token]);
 
-  const refreshMeeting = useCallback(async () => {
-    const data = await meetingApi("");
+  const refreshMeeting = useCallback(async (signal) => {
+    const request = ++revision.current;
+    const data = await meetingApi("", { signal });
+    if (signal?.aborted || revision.current !== request) return;
     setMeetingVisibility(data.visibility || "public");
     setConfiguration(data.configuration || null);
     setJoinRequests(data.joinRequests || []);
@@ -70,29 +74,31 @@ export function useMeetingAdmission(roomName, token, localIsHost, showMessage) {
   };
 
   useEffect(() => {
-    if (!token || !roomName) return;
-    let active = true;
+    // Only these roles receive admission requests or see the settings tab.
+    if (!token || !roomName || !(localIsHost || isModerator)) return;
+    const controller = new AbortController();
     let timer;
     let lastError = "";
     const poll = async () => {
       let nextDelay = 5000;
       try {
         if (document.visibilityState !== "hidden") {
-          await refreshMeeting();
+          await refreshMeeting(controller.signal);
           lastError = "";
         }
       } catch (error) {
         nextDelay = 15000; // avoid flooding the console/API while offline
-        if (active) setLoadError(error.message);
+        if (controller.signal.aborted) return;
+        setLoadError(error.message);
         if (lastError !== error.message) console.warn("MEETING SETTINGS LOAD FAILED:", error.message);
         lastError = error.message;
       } finally {
-        if (active) timer = window.setTimeout(poll, nextDelay);
+        if (!controller.signal.aborted) timer = window.setTimeout(poll, nextDelay);
       }
     };
     void poll();
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [roomName, token, refreshMeeting]);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [roomName, token, refreshMeeting, localIsHost, isModerator]);
 
   return { meetingVisibility, configuration, saveConfiguration, issueTeam, refreshMeeting,
     loadError, joinRequests, changeVisibility, resolveJoinRequest, toggleModerator };

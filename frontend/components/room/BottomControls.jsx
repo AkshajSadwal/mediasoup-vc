@@ -8,15 +8,19 @@ export default function BottomControls({ call, raised, menu, setMenu, action, to
   const bar = useRef(null);
   useEffect(() => {
     if (!menu) return;
+    bar.current?.querySelector(".meeting-menu :is(select, button):enabled")?.focus({ preventScroll: true });
     const close = (event) => {
       if (event.type === "keydown" ? event.key === "Escape" : !bar.current?.contains(event.target)) {
-        if (event.type === "keydown") bar.current?.querySelector("[aria-expanded=true]")?.focus();
+        if (event.type === "keydown") {
+          event.preventDefault();
+          bar.current?.querySelector("[aria-expanded=true]")?.focus();
+        }
         setMenu(null);
       }
     };
-    document.addEventListener("keydown", close);
+    document.addEventListener("keydown", close, true);
     document.addEventListener("pointerdown", close);
-    return () => { document.removeEventListener("keydown", close); document.removeEventListener("pointerdown", close); };
+    return () => { document.removeEventListener("keydown", close, true); document.removeEventListener("pointerdown", close); };
   }, [menu, setMenu]);
   const pick = (command) => { bar.current?.querySelector("[aria-expanded=true]")?.focus(); setMenu(null); command(); };
   return <footer className="meeting-footer" ref={bar} aria-label="Meeting controls">

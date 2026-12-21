@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 const emptyBoard = [];
 import {
   ArrowUpRight, Check, Circle, Download, Eraser, Hand, Highlighter,
-  Maximize2, Minus, Pencil, Presentation, Redo2, Square, StickyNote,
+  Maximize2, Minus, Palette, Pencil, Presentation, Redo2, Square, StickyNote,
   Trash2, Type, Undo2, X, ZoomIn, ZoomOut, MousePointer2,
 } from "lucide-react";
 
@@ -134,6 +134,7 @@ export default function Whiteboard({ live, userId, action, close }) {
   const viewport = useRef(null);
   const gesture = useRef(null);
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 });
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [tool, setTool] = useState("pen");
   const [color, setColor] = useState(COLORS[0]);
   const [noteColor, setNoteColor] = useState(NOTE_COLORS[0]);
@@ -293,7 +294,7 @@ export default function Whiteboard({ live, userId, action, close }) {
       <div className="meeting-board-header-actions">
         {canEdit && <button type="button" disabled={!undo} aria-label="Undo" title="Undo" onClick={() => void action("board-undo", { id: undo.id })}><Undo2 size={17} /><span className="meeting-board-desktop-label">Undo</span></button>}
         {canEdit && <button type="button" disabled={!redo} aria-label="Redo" title="Redo" onClick={() => void action("board-redo", { id: redo.id })}><Redo2 size={17} /><span className="meeting-board-desktop-label">Redo</span></button>}
-        <button type="button" onClick={save} title="Download board as PNG"><Download size={16} /><span className="meeting-board-desktop-label">Export</span></button>
+        <button type="button" onClick={save} aria-label="Export whiteboard" title="Download board as PNG"><Download size={16} /><span className="meeting-board-desktop-label">Export</span></button>
         {canEdit && <button type="button" aria-label={live.boardPresented ? "Stop presenting board" : "Present board"} className={live.boardPresented ? "meeting-board-present is-presenting" : "meeting-board-present"} onClick={() => void action("present-board", { active: !live.boardPresented })}><Presentation size={16} /><span className="meeting-board-desktop-label">{live.boardPresented ? "Stop presenting" : "Present"}</span></button>}
         <button type="button" className="meeting-board-close" aria-label="Close whiteboard" title="Close whiteboard" onClick={close}><X size={18} /></button>
       </div>
@@ -311,9 +312,10 @@ export default function Whiteboard({ live, userId, action, close }) {
       <div className="meeting-board-floating-tools" role="toolbar" aria-label="Whiteboard tools">
         {canEdit ? <>
           <div className="meeting-board-tool-stack">
-            {TOOL_ITEMS.map(({ id, label, Icon }) => <button type="button" key={id} title={label} aria-label={label} aria-pressed={tool === id} onClick={() => { gesture.current = null; setTool(id); setSelected(null); }} className={tool === id ? "is-active" : ""}><Icon size={19} /></button>)}
+            {tool !== "hand" && tool !== "select" && <button type="button" aria-label="Drawing options" title="Drawing options" aria-expanded={paletteOpen} onClick={() => setPaletteOpen(!paletteOpen)}><Palette size={19}/></button>}
+            {TOOL_ITEMS.map(({ id, label, Icon }) => <button type="button" key={id} title={label} aria-label={label} aria-pressed={tool === id} onClick={() => { gesture.current = null; setTool(id); setSelected(null); setPaletteOpen(["text", "sticky"].includes(id) || surfaceSize.width > 740); }} className={tool === id ? "is-active" : ""}><Icon size={19} /></button>)}
           </div>
-          {tool !== "hand" && tool !== "select" && <div className="meeting-board-palette">
+          {paletteOpen && tool !== "hand" && tool !== "select" && <div className="meeting-board-palette">
             {tool === "sticky" ? <>
               <strong>Note colors</strong>
               <div className="meeting-board-swatches">{NOTE_COLORS.map((swatch) => <button type="button" key={swatch} title={swatch} aria-label={`Note color ${swatch}`} aria-pressed={noteColor === swatch} className={noteColor === swatch ? "is-picked" : ""} style={{ backgroundColor: swatch }} onClick={() => setNoteColor(swatch)}>{noteColor === swatch && <Check size={13} color="#1e293b" />}</button>)}</div>
