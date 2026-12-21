@@ -4,4 +4,12 @@ node_modules
 !.env.example
 .git
 *.log
+.gitignore
+.idea
+.vscode
+.npmrc
+*.key
+*.pem
+*.p12
+*.pfx
 test

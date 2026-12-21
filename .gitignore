@@ -17,19 +17,23 @@ Thumbs.db
 
 k8s/secrets.yaml
 
+data
 data/users.json
 data/meetings.json
 
-# Production and environment-specific secrets
-**/.env.production
-**/.env.development
-**/.env.test
-**/.env.*.local
-
-/data/users.json
-/data/meetings.json
-/data/*.bak
-/data/*.backup
-/data/*.tmp
-/data/.rauma-writer.lock
-/data/profile-pictures/
+# Local deployment credentials and private keys
+**/.env.*
+!**/.env.example
+/deploy/oracle/*.env
+/deploy/oracle/*.env.*
+!/deploy/oracle/*.env.example
+/k8s/secrets.yml
+/k8s/secrets.*.yaml
+/k8s/secrets.*.yml
+!/k8s/secrets.example.yaml
+!/k8s/secrets.example.yml
+.npmrc
+*.key
+*.pem
+*.p12
+*.pfx
