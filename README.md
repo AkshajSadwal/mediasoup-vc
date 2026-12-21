@@ -108,6 +108,7 @@ Set the values in `backend/.env`:
 | `FRONTEND_URL` | Browser-facing frontend origin allowed by CORS |
 | `AUTH_SECRET` | Random backend token-signing secret; at least 32 characters |
 | `AUTH_BRIDGE_SECRET` | Shared server-only secret for NextAuth sign-in, renewal and revocation, at least 32 characters |
+| `TRUSTED_PROXY_IPS` | Optional comma-separated verified proxy addresses. Unset ignores forwarded addresses. |
 | `MEDIASOUP_LISTEN_IP` | Local interface on which MediaSoup listens |
 | `MEDIASOUP_ANNOUNCED_IP` | Reachable public/LAN IP advertised to remote WebRTC clients |
 | `MEDIASOUP_RTC_MIN_PORT` | First port in the MediaSoup RTC range |

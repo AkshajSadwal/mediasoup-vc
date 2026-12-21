@@ -56,6 +56,10 @@ test("an unapproved private meeting preview excludes host and calendar metadata"
   const preview = restrictedPrivateMeetingPreview(getMeeting(meeting.roomId), "unknown");
   assert.equal(preview.roomId, meeting.roomId);
   assert.equal(preview.canJoin, false);
+  const requested = { ...meeting, joinRequests: [{ userId: "other", status: "denied" }, { userId: "unknown", status: "pending" }] };
+  assert.equal(restrictedPrivateMeetingPreview(requested, "unknown").requestStatus, "pending");
+  assert.equal(restrictedPrivateMeetingPreview(requested, "third").requestStatus, null);
+  assert.equal(preview.joinRequests, undefined);
   assert.equal(preview.title, undefined);
   assert.equal(preview.hostName, undefined);
   assert.equal(preview.scheduledAt, undefined);

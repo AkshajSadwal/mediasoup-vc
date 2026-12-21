@@ -7,9 +7,10 @@ import { profilePictures } from "../persistence.js";
 import { readBearerToken, requireAuth } from "./authMiddleware.js";
 import { accountRateLimit } from "./rateLimit.js";
 import { safeImageDimensions } from "./imageDimensions.js";
-import { getUserById, updateUserProfile } from "../auth/authStore.js";
 import {
   AuthError,
+  getUserById,
+  updateUserProfile,
   assertAuthConfiguration,
   createPasswordUser,
   verifyPasswordUser,
@@ -56,8 +57,11 @@ router.patch("/profile", requireAuth, accountRateLimit({ max: 30 }), (req, res) 
 
         fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
         const filename = `${crypto.randomUUID()}.${mime === "image/png" ? "png" : "jpg"}`;
-        newAvatarPath = path.join(profileDir, filename);
-        fs.writeFileSync(newAvatarPath, bytes, { flag: "wx", mode: 0o600 });
+        const target = path.join(profileDir, filename);
+        const fd = fs.openSync(target, "wx", 0o600);
+        newAvatarPath = target;
+        try { fs.writeFileSync(fd, bytes); }
+        finally { fs.closeSync(fd); }
         avatarUrl = `/profile-pictures/${filename}`;
       }
     }
@@ -66,7 +70,7 @@ router.patch("/profile", requireAuth, accountRateLimit({ max: 30 }), (req, res) 
       ...(displayName !== undefined ? { displayName } : {}),
       ...(avatarUrl !== undefined ? { avatarUrl } : {}),
     });
-    if (!user) return res.status(404).json({ error: "Account not found." });
+    if (!user) throw new AuthError("Account not found.", 404);
     // Old images must not remain publicly accessible indefinitely after replacement.
     if (avatarUrl !== undefined && oldAvatar && oldAvatar !== avatarUrl &&
         /^\/profile-pictures\/[0-9a-f-]{36}\.(?:png|jpg)$/.test(oldAvatar)) {
@@ -80,7 +84,7 @@ router.patch("/profile", requireAuth, accountRateLimit({ max: 30 }), (req, res) 
       try { fs.rmSync(newAvatarPath, { force: true }); }
       catch (cleanupError) { console.error("FAILED AVATAR WRITE CLEANUP:", cleanupError); }
     }
-    res.status(400).json({ error: error.message || "Could not update profile." });
+    authFailure(res, error, "profile update");
   }
 });
 
@@ -111,8 +115,8 @@ function authRateLimit(req, res, next) {
   const now = Date.now();
   const remote = req.ip || req.socket.remoteAddress || "unknown";
   const bridge = hasBridge(req);
-  const surface = req.path + ":" + (bridge ? "bridge" : "public");
-  const raw = req.path === "/google" ? req.body?.providerAccountId : req.body?.username;
+  const surface = req.route.path + ":" + (bridge ? "bridge" : "public");
+  const raw = req.route.path === "/google" ? req.body?.providerAccountId : req.body?.username;
   const subject = typeof raw === "string" ? raw.trim().toLowerCase().slice(0, 128) : "";
   const account = crypto.createHash("sha256").update(subject).digest("hex");
   // Use only the verified peer/edge address. Keep the account bucket per trusted path
@@ -173,9 +177,13 @@ router.post("/google", bridgeOnly, authRateLimit, (req, res) => {
 });
 
 router.post("/_exchange", bridgeOnly, (req, res) => {
-  const session = exchangeAuthToken(readBearerToken(req));
-  if (!session) return res.status(401).json({ error: "Authentication required." });
-  res.set("Cache-Control", "no-store").json(session);
+  try {
+    const session = exchangeAuthToken(readBearerToken(req));
+    if (!session) return res.status(401).json({ error: "Authentication required." });
+    res.set("Cache-Control", "no-store").json(session);
+  } catch (error) {
+    authFailure(res, error, "session exchange");
+  }
 });
 
 router.post("/_revoke", bridgeOnly, (req, res) => {

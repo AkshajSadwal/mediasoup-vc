@@ -1,5 +1,6 @@
 import registerSocketHandlers from "./socketHandlers.js";
 import { onAuthRevoked, verifyAuthClaims } from "../auth/authStore.js";
+import { rate } from "../live/state.js";
 
 export function enforceSocketAuth(socket, verify = verifyAuthClaims, now = Date.now) {
   let timer;
@@ -21,9 +22,12 @@ export function enforceSocketAuth(socket, verify = verifyAuthClaims, now = Date.
   });
   socket.on("auth-renew", (data, callback) => {
     if (typeof callback !== "function") return;
+    try { rate(socket, "auth-renew", 6); }
+    catch (error) { return callback({ error: error.message }); }
     const current = socket.authClaims;
     const claims = verify(data?.token);
-    if (!claims || claims.user.id !== current.user.id || claims.sid !== current.sid || claims.exp < current.exp && !current.legacy) {
+    if (!claims || claims.user.id !== current.user.id || claims.sid !== current.sid ||
+        (!current.legacy && (claims.legacy || claims.exp < current.exp))) {
       return callback({ error: "AUTH_REQUIRED" });
     }
     socket.authClaims = claims;

@@ -75,10 +75,7 @@ const authOptions = {
         const response = await bridge("_exchange", null, credential);
         if (response.status === 401) {
           if (renewed) throw new Error("Session exchange failed.");
-          delete token.backendSession;
-          delete token.accessToken;
-          delete token.accessUntil;
-          delete token.userId;
+          return {};
         } else if (response.ok) {
           const data = await response.json();
           token.backendSession = data.sessionToken || credential;
@@ -94,6 +91,8 @@ const authOptions = {
       return token;
     },
     session({ session, token }) {
+      // NextAuth treats an empty session response as signed out.
+      if (!token.userId || !token.backendSession) return {};
       if (session.user) {
         session.user.id = token.userId;
         session.user.username = token.username;

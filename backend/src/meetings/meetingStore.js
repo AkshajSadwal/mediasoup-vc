@@ -96,8 +96,6 @@ export const cancelMeeting = (roomId, userId) => {
   return meeting;
 };
 
-export const closeAllMeetingStores = () => {};
-
 
 export const canJoinMeeting = (meeting, userId) => {
   if (!meeting || !userId) return false;

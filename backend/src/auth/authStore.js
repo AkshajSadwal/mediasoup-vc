@@ -210,6 +210,7 @@ export function createAuthToken(user, kind = "access", method = "password") {
 
 export function verifyAuthClaims(token, kind = "access") {
   if (typeof token !== "string" || token.length > 2048 || !/^[\w-]+\.[\w-]+\.[\w-]{43}$/.test(token)) return null;
+  let verified = false;
   try {
     const [header, payload, signature] = token.split(".");
     const expected = crypto.createHmac("sha256", getAuthSecret()).update(header + "." + payload).digest("base64url");
@@ -228,12 +229,15 @@ export function verifyAuthClaims(token, kind = "access") {
         decoded.sessionUntil > decoded.authTime + sessionAge || !["password", "google", "legacy"].includes(decoded.method) ||
         (kind === "access" && decoded.exp > decoded.iat + accessAge))) return null;
     const sid = legacy ? crypto.createHash("sha256").update(token).digest("hex") : decoded.sid;
+    verified = true;
     const user = readUsers().find((item) => item.id === decoded.sub);
     if (!active(user) || user.revokedSessions?.some((session) => session.id === sid && session.until > now) ||
         (user.revokeThrough && (legacy ? decoded.iat : decoded.authTime) <= user.revokeThrough)) return null;
     return { user: sanitizeUser(user), sid, exp: decoded.exp, authTime: legacy ? decoded.iat : decoded.authTime,
       method: legacy ? "legacy" : decoded.method, sessionUntil: legacy ? decoded.exp : decoded.sessionUntil, legacy };
-  } catch {
+  } catch (error) {
+    // A store outage must not appear to the bridge as invalid credentials or a successful logout.
+    if (verified && kind === "session") throw error;
     return null;
   }
 }

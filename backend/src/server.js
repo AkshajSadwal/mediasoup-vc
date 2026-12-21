@@ -39,6 +39,8 @@ app.use((_req, res, next) => {
   res.set("Referrer-Policy", "strict-origin-when-cross-origin");
   next();
 });
+// Answer browser preflight requests before checking credentials on the PATCH.
+app.use(cors({ origin: allowedOrigin.origin, credentials: true }));
 app.use("/profile-pictures", express.static(profilePictures(), {
   fallthrough: false, maxAge: 0,
   setHeaders: (res) => res.setHeader("Cache-Control", "no-store"),
@@ -46,12 +48,6 @@ app.use("/profile-pictures", express.static(profilePictures(), {
 // Authenticate before parsing the larger avatar upload payload.
 app.use("/api/auth/profile", requireAuth, express.json({ limit: "8mb" }));
 app.use(express.json({ limit: "64kb" }));
-app.use(
-  cors({
-    origin: allowedOrigin.origin,
-    credentials: true,
-  }),
-);
 
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
 app.use("/api/auth", authRoutes);

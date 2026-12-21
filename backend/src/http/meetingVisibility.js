@@ -8,5 +8,6 @@ export function restrictedPrivateMeetingPreview(meeting, accountId) {
     roomId: meeting.roomId, visibility: "private", status: meeting.status,
     open: isMeetingOpen(meeting), isHost: false, isModerator: false,
     inCalendar: false, canJoin: false,
+    requestStatus: meeting.joinRequests?.find((request) => request.userId === accountId)?.status || null,
   };
 }

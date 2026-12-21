@@ -24,6 +24,7 @@ const users = [
   { id: "user-b", username: "Other", provider: "google", providerAccountId: "google-other", email: "other@example.test" },
 ];
 process.env.RAUMA_USERS_FILE = usersFile;
+process.env.RAUMA_MEETINGS_FILE = path.join(root, "meetings.json");
 process.env.AUTH_SECRET = secret;
 process.env.AUTH_BRIDGE_SECRET = bridge;
 fs.writeFileSync(usersFile, JSON.stringify(users));
@@ -118,13 +119,24 @@ test("socket renews the same session without remounting and rejects expired sign
     emit: (name) => events.push(name),
     disconnect() { handlers.get("disconnect")(); },
   };
-  enforceSocketAuth(socket, (token) => token === "foreign" ? { ...current, sid: "session-b", exp: 60 } :
-    { ...current, exp: 60 }, () => now);
+  let checks = 0;
+  enforceSocketAuth(socket, (token) => {
+    checks++;
+    return { ...current, sid: token === "foreign" ? "session-b" : current.sid,
+      legacy: token === "legacy", exp: token === "stale" ? 50 : 60 };
+  }, () => now);
   let result;
   handlers.get("auth-renew")({ token: "foreign" }, (data) => { result = data; });
   assert.equal(result.error, "AUTH_REQUIRED");
   handlers.get("auth-renew")({ token: "same" }, (data) => { result = data; });
   assert.ok(result.ok);
+  for (const token of ["stale", "legacy"]) {
+    handlers.get("auth-renew")({ token }, (data) => { result = data; });
+    assert.equal(result.error, "AUTH_REQUIRED");
+  }
+  for (let i = 0; i < 10; i++) handlers.get("auth-renew")({ token: "same" }, (data) => { result = data; });
+  assert.match(result.error, /Too many requests/);
+  assert.equal(checks, 6);
   now = 45_000;
   socket.check([], (error) => assert.equal(error, undefined));
   now = 60_000;
@@ -157,12 +169,78 @@ test("backend HTTP exchange is private and accepts only session credentials", as
   assert.equal(verifyAuthClaims(data.accessToken), null);
 });
 
-test("signup reports stable errors if account storage cannot be read", async () => {
+test("account deletion requires confirmation and fresh proof, then revokes all sessions for that account", async () => {
+  const credentials = { username: "temporary-user", password };
+  const signup = await post("/signup", credentials);
+  assert.equal(signup.status, 201);
+  const { user } = await signup.json();
+  const session = createAuthToken(user, "session");
+  const otherSession = createAuthToken(user, "session");
+  const { accessToken } = exchangeAuthToken(session);
+  const unrelated = createAuthToken(users[0]);
+  const remove = (body, token = accessToken) => post("/account-deletion", body, token);
+  assert.equal((await remove({ confirm: true, password }, session)).status, 401);
+  assert.equal((await remove({ password })).status, 400);
+  assert.equal((await remove({ confirm: true, password: "incorrect" })).status, 403);
+  assert.ok(verifyAuthClaims(accessToken));
+  const result = await remove({ confirm: true, password });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { complete: true });
+  assert.equal(verifyAuthClaims(accessToken), null);
+  for (const token of [session, otherSession]) {
+    assert.equal((await post("/_exchange", {}, token, true)).status, 401);
+  }
+  assert.ok(verifyAuthClaims(unrelated));
+  for (const file of [usersFile, usersFile + ".bak"]) {
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).some(record => record.id === user.id), false);
+  }
+});
+
+test("Google bridge requires an internal request and verified identity", async () => {
+  const profile = { providerAccountId: "google-other", email: "other@example.test", emailVerified: true };
+  assert.equal((await post("/google", profile)).status, 401);
+  assert.equal((await post("/google", { ...profile, emailVerified: false }, null, true)).status, 403);
+  const response = await post("/google", profile, null, true);
+  assert.equal(response.status, 200);
+  const { authToken } = await response.json();
+  assert.equal(verifyAuthClaims(authToken, "session").user.id, "user-b");
+  assert.equal(verifyAuthClaims(authToken), null);
+});
+
+test("signup limits use the matched route across capitalization and trailing slashes", async () => {
+  for (let i = 0; i < 24; i++) {
+    const result = await post(i % 2 ? "/SIGNUP/" : "/signup", { username: "test-limit" });
+    assert.equal(result.status, 400);
+  }
+  assert.equal((await post("/signup", { username: "test-limit" })).status, 429);
+});
+
+test("avatar storage failures do not expose filesystem details or overwrite files", async () => {
+  const avatarDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9pUAAAAASUVORK5CYII=";
+  const blocker = path.join(root, "profile-pictures");
+  fs.writeFileSync(blocker, "keep", { flag: "wx" });
+  try {
+    const result = await fetch(origin + "/profile", { method: "PATCH", headers: {
+      "Content-Type": "application/json", Authorization: "Bearer " + createAuthToken(users[0]),
+    }, body: JSON.stringify({ avatarDataUrl }) });
+    assert.equal(result.status, 503);
+    assert.deepEqual(await result.json(), { error: "Authentication is temporarily unavailable." });
+    assert.equal(fs.readFileSync(blocker, "utf8"), "keep");
+  } finally { fs.unlinkSync(blocker); }
+});
+
+test("signup and session operations report unavailable storage without claiming revocation", async () => {
   const prior = fs.readFileSync(usersFile);
+  const token = createAuthToken(users[0], "session");
   fs.writeFileSync(usersFile, "{}");
   try {
     const result = await post("/signup", { username: "newperson", password });
     assert.equal(result.status, 503);
     assert.deepEqual(await result.json(), { error: "Authentication is temporarily unavailable." });
+    for (const endpoint of ["/_exchange", "/_revoke"]) {
+      const response = await post(endpoint, {}, token, true);
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { error: "Authentication is temporarily unavailable." });
+    }
   } finally { fs.writeFileSync(usersFile, prior); }
 });
