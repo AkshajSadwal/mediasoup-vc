@@ -2,7 +2,7 @@ import ProfileImage from "@/components/ProfileImage";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { MicOff, Pin, PinOff, Presentation } from "lucide-react";
 
-export const StreamElement = memo(function StreamElement({ stream, audio = false, onBlocked, onOrientationChange, sink, onSinkError }) {
+export const StreamElement = memo(function StreamElement({ stream, audio = false, onBlocked, onRatioChange, sink, onSinkError }) {
   const ref = useRef(null);
   useEffect(() => {
     const element = ref.current;
@@ -14,26 +14,25 @@ export const StreamElement = memo(function StreamElement({ stream, audio = false
     const element = ref.current;
     if (!element) return;
     element.srcObject = stream;
-    // Camera tiles follow the actual decoded frame orientation. This also reacts
+    // Tiles follow the actual decoded frame ratio. This also reacts
     // when a phone rotates during a call or a participant changes camera.
-    const updateOrientation = () => {
-      if (audio || !onOrientationChange) return;
+    const updateRatio = () => {
+      if (audio || !onRatioChange) return;
       const { videoWidth: width, videoHeight: height } = element;
-      if (width > 0 && height > 0) onOrientationChange(height > width ? "portrait" : "landscape");
+      if (width > 0 && height > 0) onRatioChange(width / height);
     };
     if (!audio) {
-      onOrientationChange?.("landscape");
-      element.addEventListener("loadedmetadata", updateOrientation);
-      element.addEventListener("resize", updateOrientation);
-      updateOrientation();
+      element.addEventListener("loadedmetadata", updateRatio);
+      element.addEventListener("resize", updateRatio);
+      updateRatio();
     }
     element.play().catch((error) => { if (element.srcObject === stream && error.name === "NotAllowedError") onBlocked?.(); });
     return () => {
-      element.removeEventListener("loadedmetadata", updateOrientation);
-      element.removeEventListener("resize", updateOrientation);
+      element.removeEventListener("loadedmetadata", updateRatio);
+      element.removeEventListener("resize", updateRatio);
       element.srcObject = null;
     };
-  }, [stream, audio, onBlocked, onOrientationChange]);
+  }, [stream, audio, onBlocked, onRatioChange]);
   return audio ? <audio ref={ref} autoPlay /> : <video ref={ref} autoPlay playsInline muted />;
 });
 
@@ -53,14 +52,13 @@ export function MeetingAudio({ items, sink, onSinkError }) {
 
 function Tile({ person, stream, presentation, pinned, onPin, onSpotlight, staged, speaking = false }) {
   const name = person?.name || "Participant";
-  const [orientation, setOrientation] = useState("landscape");
-  const updateOrientation = useCallback((value) => setOrientation((current) => current === value ? current : value), []);
+  const [ratio, setRatio] = useState(16 / 9);
   return (
     <div className={presentation ? "meeting-tile meeting-tile--presentation" : "meeting-tile"}
-      data-orientation={stream ? orientation : "landscape"}
+      style={stream ? { "--frame-ratio": ratio } : undefined}
       data-speaking={speaking ? "true" : "false"}
       data-record-tile data-name={presentation ? name + " • Sharing screen" : name}>
-      {stream ? <StreamElement stream={stream} onOrientationChange={updateOrientation} /> : <div className="meeting-avatar">
+      {stream ? <StreamElement stream={stream} onRatioChange={setRatio} /> : <div className="meeting-avatar">
         {person?.avatarUrl ? <ProfileImage src={person.avatarUrl} size={108} /> : name.charAt(0).toUpperCase()}
       </div>}
       <div className="meeting-tile-caption">
@@ -86,6 +84,9 @@ export default function VideoGrid({ people, cameras, screen, board, spotlight, a
   if (pin && !pinned) setPin(null);
   const presenting = Boolean(screen || board);
   const featured = !presenting && (pinned || highlighted);
+  // The local participant is first. Pin and spotlight can swap the two views.
+  const duo = !presenting && people.length === 2;
+  const primary = featured || people[1];
   const stage = Boolean(presenting || featured);
   const limit = 4;
   const lastPage = Math.max(0, Math.ceil(people.length / limit) - 1);
@@ -109,10 +110,11 @@ export default function VideoGrid({ people, cameras, screen, board, spotlight, a
           {screen ? <Tile presentation person={screen.person} stream={screen.stream} /> : board}
         </div>}
         {/* Keep each peer under one stable parent, including the staged camera. */}
-        <div className={stage ? "meeting-thumbnails" : "meeting-grid"} data-count={people.length}
+        <div className={duo ? "meeting-grid meeting-duo" : stage ? "meeting-thumbnails" : "meeting-grid"} data-count={people.length}
           data-page-size={Math.min(limit, people.length - currentPage * limit)}>
           {people.map((person, index) => <div key={person.peerId}
             className={person === featured ? "meeting-cell meeting-stage" : "meeting-cell"}
+            data-inset={duo && person !== primary}
             data-offpage={!stage && Math.floor(index / limit) !== currentPage}>
             <Tile person={person} stream={person.videoEnabled === false ? null : cameras.get(person.peerId)}
               pinned={person === pinned} staged={person === highlighted} speaking={person.userId === activeSpeaker}
